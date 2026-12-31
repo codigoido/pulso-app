@@ -59,6 +59,6 @@ function doPost(e) {
 Las pruebas corren el código real de `index.html` con señales de cámara simuladas (requiere Node 20 o más, sin instalar nada):
 
 ```
-node --test tests/pulso.test.js   # pruebas
+node --test tests/pulso.test.js tests/camera.test.js   # pruebas
 node tests/report.js              # tabla de resultados por escenario
 ```
