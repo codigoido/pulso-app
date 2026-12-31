@@ -1,0 +1,18 @@
+{
+  "name": "Pulso — Monitor cardíaco",
+  "short_name": "Pulso",
+  "description": "Medición orientativa de pulso con la cámara y la luz del celular.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0C0E12",
+  "theme_color": "#0C0E12",
+  "lang": "es-AR",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
