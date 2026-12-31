@@ -1201,6 +1201,15 @@
       const WINDOW_MS = 9500;     // rolling live DSP window
       const WARMUP_MS = 1800;     // let camera auto-exposure & flash settle before final analysis
       const MIN_SIGNAL_MS = 3800; // minimum finger-on time before showing first live BPM
+      const EVAL_EVERY_MS = 250;  // how often BPM/quality are re-estimated (both channels)
+      const LOCK_AFTER_MS = 1500; // finger-on time before freezing exposure/white balance/focus
+      const LOCK_SETTLE_MS = 900; // frames discarded after changing camera controls
+      const FINGER_OFF_MS = 500;  // time without finger before the measurement is reset
+      const GOOD_ENTER_Q = 60, GOOD_ENTER_MS = 700;  // hysteresis of the "good signal" indicator
+      const GOOD_EXIT_Q = 45, GOOD_EXIT_MS = 1500;
+      const FIRST_READING_MS = 7000; // before this, no reading yet means "calibrating", not "weak signal"
+      const HIDE_BPM_MS = 3000;   // hide the live BPM after this long without good signal
+      const MIN_GOOD_RATIO = 0.35; // share of the session with good signal needed for a result
 
       const $ = (id) => document.getElementById(id);
 
@@ -1270,13 +1279,21 @@
         demoTimerId: null,
         demoStartTime: 0,
         activeChannel: 'r', // 'r' | 'g'
-        lastChannelEvalTs: 0,
-        lastMediaTimeMs: -1,
+        channelVotes: 0,
+        lastEvalTs: 0,
+        evalCount: 0,
+        signalGood: false,
+        goodSinceTs: 0,      // start of the current streak above GOOD_ENTER_Q
+        badSinceTs: 0,       // start of the current streak below GOOD_EXIT_Q
+        clock: null,         // monotonic frame clock, see nextFrameTimestamp()
+        lockPhase: 'idle',   // 'idle' | 'settling' | 'locked' | 'unavailable'
+        lockSettleUntil: 0,
+        lockRef: null,       // brightness right before locking
         frameTimestamps: [],
         liveFps: 0,
         fingerOn: false,
         fingerOnFrames: 0,
-        fingerOffFrames: 0,
+        fingerOffSince: 0,
         validAccumMs: 0,
         lastFrameTs: 0,
         rawSamplesR: [],     // rolling { t, v } for Red
@@ -1284,7 +1301,7 @@
         sessionSamplesR: [], // full steady-phase { t, v } after warm-up
         sessionSamplesG: [], // full steady-phase { t, v } after warm-up
         bpmHistory: [],      // recent confident BPM readings
-        finalSamples: [],    // { bpm, quality, channel } collected during steady phase
+        finalSamples: [],    // { bpm, quality, channel } collected while the signal is good
         currentBpm: null,
         currentQuality: 0,   // 0..100
         lastBeatTs: 0,
@@ -1388,6 +1405,29 @@
         return bwd.subarray(pad, pad + n);
       }
 
+      // Optical density in %, inverted so the systolic drop points UP. Being relative to the
+      // brightness, the pulse keeps its size whatever the exposure or skin tone.
+      function toDensity(v) {
+        return -100 * Math.log(Math.max(1, v));
+      }
+
+      // Auto-exposure corrections are abrupt jumps, far steeper than a pulse upstroke. Limiting the
+      // slope relative to the signal's own steep parts removes the jump and keeps the beats.
+      function removeSteps(uniform) {
+        const n = uniform.length;
+        if (n < 30) return uniform;
+        const absDiff = new Float64Array(n - 1);
+        for (let i = 1; i < n; i++) absDiff[i - 1] = Math.abs(uniform[i] - uniform[i - 1]);
+        const limit = absDiff.slice().sort()[Math.floor((n - 1) * 0.9)] * 2.5;
+        const out = new Float64Array(n);
+        out[0] = uniform[0];
+        for (let i = 1; i < n; i++) {
+          const d = uniform[i] - uniform[i - 1];
+          out[i] = out[i - 1] + Math.max(-limit, Math.min(limit, d));
+        }
+        return out;
+      }
+
       function bandpassFilter(uniform, sampleHz) {
         const n = uniform.length;
         if (n < 30) return new Float64Array(0);
@@ -1428,7 +1468,7 @@
           variance += d * d;
         }
         const rms = Math.sqrt(variance / len);
-        if (rms < 0.03) {
+        if (rms < 0.01) {
           return { bpm: null, meanIbi: null, beatCount: 0, cleanCount: 0 };
         }
 
@@ -1499,7 +1539,7 @@
           variance += d * d;
         }
         const rms = Math.sqrt(variance / len);
-        if (rms < 0.03) return { bpm: null, quality: 0, rms };
+        if (rms < 0.01) return { bpm: null, quality: 0, rms };
 
         const lagMin = Math.floor((fs * 60) / 185);
         const lagMax = Math.min(Math.floor(len * 0.48), Math.ceil((fs * 60) / 42));
@@ -1555,7 +1595,7 @@
           return { bpm: null, quality: 0, filtered: new Float64Array(0), rms: 0, ibi: null, acBpm: null };
         }
 
-        const filtered = bandpassFilter(uniform, fs);
+        const filtered = bandpassFilter(removeSteps(uniform), fs);
         const acWindow = filtered.length > fs * 9 ? filtered.subarray(filtered.length - fs * 9) : filtered;
         const ac = estimateAutocorr(acWindow, fs);
         const ibi = detectPeaksIbi(filtered, fs);
@@ -1568,18 +1608,24 @@
           fusedBpm = ibi.bpm;
         }
 
+        // Noise can look periodic for a few seconds. A real pulse also has regular beats, and both
+        // methods see the same rhythm; otherwise the reading is not trustworthy.
+        const agree = ac.bpm && ibi.bpm
+          && Math.abs(ac.bpm - ibi.bpm) <= Math.max(4, ac.bpm * 0.07)
+          && ibi.cleanCount >= (ibi.beatCount - 1) * 0.7;
+
         return {
           bpm: fusedBpm,
           acBpm: ac.bpm,
           ibi,
-          quality: ac.quality,
+          quality: agree ? ac.quality : Math.min(ac.quality, 30),
           filtered,
           rms: ac.rms,
         };
       }
 
       // Expose for quick automated sanity checks
-      window.__pulsoDSP = { resampleUniform, bandpassFilter, detectPeaksIbi, estimateAutocorr, estimateBpmFromSamples };
+      window.__pulsoDSP = { toDensity, removeSteps, resampleUniform, bandpassFilter, detectPeaksIbi, estimateAutocorr, estimateBpmFromSamples };
 
       // ============================================================
       // REALISTIC PPG WAVEFORM GENERATOR (DEMO MODE)
@@ -1711,12 +1757,12 @@
           if (v < min) min = v;
           if (v > max) max = v;
         }
-        const span = Math.max(max - min, 0.4);
+        const span = Math.max(max - min, 0.15);
         const padY = h * 0.16;
         const mid = (max + min) / 2;
         const scaleY = (h - padY * 2) / span;
 
-        const isGood = state.currentQuality >= 60 && state.fingerOn;
+        const isGood = state.signalGood && state.fingerOn;
         const strokeColor = isGood ? '#2FD18B' : state.fingerOn ? '#FF6B79' : '#556072';
 
         // Soft vertical fill under wave
@@ -1757,8 +1803,12 @@
         state.finalSamples = [];
         state.frameTimestamps = [];
         state.liveFps = 0;
-        state.lastChannelEvalTs = 0;
-        state.lastMediaTimeMs = -1;
+        state.channelVotes = 0;
+        state.lastEvalTs = 0;
+        state.evalCount = 0;
+        state.signalGood = false;
+        state.goodSinceTs = 0;
+        state.badSinceTs = 0;
         state.currentBpm = null;
         state.currentQuality = 0;
         state.validAccumMs = 0;
@@ -1777,16 +1827,15 @@
           if (span > 0) state.liveFps = Math.round(((state.frameTimestamps.length - 1) * 1000) / span);
         }
 
-        // Finger detection with hysteresis so minor shakes don't flicker
-        const looksLikeFinger = forceFinger || (
-          r > 55 &&
-          r > g * 1.32 &&
-          r > b * 1.32
-        );
+        // Finger detection with hysteresis: strict to start, tolerant to stay. An overexposed
+        // fingertip loses redness for a moment without having moved.
+        const looksLikeFinger = forceFinger || (state.fingerOn
+          ? (r > 35 && r > g * 1.1 && r > b * 1.15)
+          : (r > 55 && r > g * 1.32 && r > b * 1.32));
 
         if (looksLikeFinger) {
           state.fingerOnFrames++;
-          state.fingerOffFrames = 0;
+          state.fingerOffSince = 0;
           if (!state.fingerOn && state.fingerOnFrames >= 3) {
             state.fingerOn = true;
             els.lensPreview.classList.add('finger');
@@ -1794,10 +1843,12 @@
             state.lastFrameTs = t;
           }
         } else {
-          state.fingerOffFrames++;
           state.fingerOnFrames = 0;
-          if (state.fingerOn && state.fingerOffFrames >= 8) {
+          if (!state.fingerOffSince) state.fingerOffSince = t;
+          if (state.fingerOn) {
+            if (t - state.fingerOffSince < FINGER_OFF_MS) return;
             state.fingerOn = false;
+            unlockCameraControls();
             els.lensPreview.classList.remove('finger');
             els.ringWrap.classList.remove('good', 'calibrating');
             els.bpmValue.textContent = '--';
@@ -1820,9 +1871,18 @@
         const dt = state.lastFrameTs ? Math.min(200, Math.max(0, t - state.lastFrameTs)) : 33;
         state.lastFrameTs = t;
 
-        // Track both Red & Green simultaneously (inverted so systolic drop points UP)
-        state.rawSamplesR.push({ t, v: -r });
-        state.rawSamplesG.push({ t, v: -g });
+        if (state.lockPhase === 'settling') {
+          els.signalLabel.textContent = 'Ajustando luz…';
+          setStatus('Fijando la luz de la cámara… quedate quieto.', 'warn');
+          if (t < state.lockSettleUntil) return;
+          finishCameraLock(r, g);
+        }
+
+        // Track both Red & Green simultaneously
+        const sampleR = { t, v: toDensity(r) };
+        const sampleG = { t, v: toDensity(g) };
+        state.rawSamplesR.push(sampleR);
+        state.rawSamplesG.push(sampleG);
 
         // Prune rolling live windows
         const cutoff = t - WINDOW_MS;
@@ -1831,10 +1891,15 @@
 
         state.validAccumMs += dt;
 
+        if (state.lockPhase === 'idle' && state.validAccumMs >= LOCK_AFTER_MS) {
+          lockCameraControls(t, r, g);
+          if (state.lockPhase === 'settling') return;
+        }
+
         // Store full steady session after warm-up (excludes auto-exposure & flash settle transient)
         if (state.validAccumMs >= WARMUP_MS) {
-          state.sessionSamplesR.push({ t, v: -r });
-          state.sessionSamplesG.push({ t, v: -g });
+          state.sessionSamplesR.push(sampleR);
+          state.sessionSamplesG.push(sampleG);
         }
 
         const targetMs = state.durationSec * 1000;
@@ -1842,68 +1907,53 @@
         els.timerLabel.textContent = `${remainingSec} s`;
         setProgress(state.validAccumMs / targetMs);
 
-        // Evaluate active channel (auto-picks cleaner R or G with hysteresis)
-        const redSaturated = !forceFinger && r >= 246 && g > 8 && g < 245;
-        let estR = null;
-        let estG = null;
-        if (!forceFinger && state.validAccumMs >= MIN_SIGNAL_MS && t - state.lastChannelEvalTs > 900) {
-          state.lastChannelEvalTs = t;
-          estR = estimateBpmFromSamples(state.rawSamplesR);
-          estG = estimateBpmFromSamples(state.rawSamplesG);
-          if (redSaturated) {
-            state.activeChannel = 'g';
-          } else if (state.activeChannel === 'r' && estG.quality >= estR.quality + 12 && estG.bpm) {
-            state.activeChannel = 'g';
-          } else if (state.activeChannel === 'g' && estR.quality >= estG.quality + 12 && estR.bpm) {
-            state.activeChannel = 'r';
-          }
-        } else if (redSaturated) {
-          state.activeChannel = 'g';
+        const evaluate = state.validAccumMs >= MIN_SIGNAL_MS && t - state.lastEvalTs >= EVAL_EVERY_MS;
+        let est = null;
+        if (evaluate) {
+          const estR = estimateBpmFromSamples(state.rawSamplesR);
+          const estG = forceFinger ? null : estimateBpmFromSamples(state.rawSamplesG);
+          est = pickChannel(estR, estG);
         }
-
-        const est = state.activeChannel === 'g'
-          ? (estG || estimateBpmFromSamples(state.rawSamplesG))
-          : (estR || estimateBpmFromSamples(state.rawSamplesR));
+        const filtered = est
+          ? est.filtered
+          : filterForDisplay(state.activeChannel === 'g' ? state.rawSamplesG : state.rawSamplesR);
 
         // Update compact FPS + active channel badge
         els.modeTag.hidden = false;
         const fpsLabel = state.liveFps > 0 ? `${state.liveFps} fps` : '';
         els.modeTag.textContent = state.mode === 'demo'
           ? `DEMO${fpsLabel ? ' · ' + fpsLabel : ''}`
-          : `${state.activeChannel.toUpperCase()}${fpsLabel ? ' · ' + fpsLabel : ''}`;
+          : `${state.activeChannel.toUpperCase()}${fpsLabel ? ' · ' + fpsLabel : ''}${state.lockPhase === 'locked' ? ' · luz fija' : ''}`;
 
-        drawWaveform(est.filtered);
+        drawWaveform(filtered);
 
         // Real-time beat flash trigger (+ optional audio tick) from latest filtered slope
-        if (est.filtered.length > 24) {
-          const endIdx = est.filtered.length - 6;
-          const vNow = est.filtered[endIdx];
-          const vPrev = est.filtered[endIdx - 2];
+        if (filtered.length > 24) {
+          const endIdx = filtered.length - 6;
+          const vNow = filtered[endIdx];
+          const vPrev = filtered[endIdx - 2];
           let recentMax = 0.01;
           const lookback = Math.max(0, endIdx - 100);
           for (let i = lookback; i <= endIdx; i++) {
-            const av = Math.abs(est.filtered[i]);
+            const av = Math.abs(filtered[i]);
             if (av > recentMax) recentMax = av;
           }
           const thresh = recentMax * 0.45;
           const sinceLast = t - state.lastBeatTs;
           const minRefractory = state.currentBpm ? Math.max(300, (60000 / state.currentBpm) * 0.58) : 330;
-          if (vNow > thresh && vNow >= vPrev && sinceLast > minRefractory && est.quality >= 25) {
+          if (vNow > thresh && vNow >= vPrev && sinceLast > minRefractory && state.currentQuality >= 25) {
             state.lastBeatTs = t;
             triggerBeatPulse();
           }
         }
 
-        // Update quality meter
-        state.currentQuality = est.quality;
-        updateQualityUI(est.quality);
-
-        if (state.validAccumMs < MIN_SIGNAL_MS || !est.bpm) {
+        if (state.validAccumMs < MIN_SIGNAL_MS) {
           els.ringWrap.classList.remove('good');
           els.ringWrap.classList.add('calibrating');
-          els.signalLabel.textContent = state.validAccumMs < WARMUP_MS ? 'Ajustando luz…' : 'Calibrando…';
+          const settling = state.validAccumMs < WARMUP_MS;
+          els.signalLabel.textContent = settling ? 'Ajustando luz…' : 'Calibrando…';
           setStatus(
-            state.validAccumMs < WARMUP_MS
+            settling
               ? 'Ajustando exposición y flash… quedate quieto.'
               : 'Quedate quieto… estoy tomando ritmo.',
             'warn'
@@ -1911,30 +1961,9 @@
           return;
         }
 
-        // Smooth with rolling median so live BPM doesn't jitter
-        if (est.quality >= 32) {
-          state.bpmHistory.push(est.bpm);
-          if (state.bpmHistory.length > 11) state.bpmHistory.shift();
-          const med = median(state.bpmHistory);
-          if (med) {
-            state.currentBpm = Math.round(med);
-            els.bpmValue.textContent = String(state.currentBpm);
-            if (est.quality >= 42 && state.validAccumMs >= WARMUP_MS + 1200) {
-              state.finalSamples.push({ bpm: est.bpm, quality: est.quality, channel: state.activeChannel });
-            }
-          }
-        }
-
-        if (est.quality >= 60) {
-          els.ringWrap.classList.add('good');
-          els.ringWrap.classList.remove('calibrating');
-          els.signalLabel.textContent = 'Buena señal';
-          setStatus('Excelente señal — mantené el dedo quieto.', 'ok');
-        } else {
-          els.ringWrap.classList.remove('good');
-          els.ringWrap.classList.add('calibrating');
-          els.signalLabel.textContent = 'Señal moderada';
-          setStatus('Relajá la presión del dedo para mejorar la señal.', 'warn');
+        if (est) {
+          state.lastEvalTs = t;
+          updateReading(t, est);
         }
 
         if (state.validAccumMs >= targetMs) {
@@ -1942,9 +1971,153 @@
         }
       }
 
+      function filterForDisplay(samples) {
+        const uniform = resampleUniform(samples, SAMPLE_RATE_HZ, 8500);
+        return bandpassFilter(removeSteps(uniform), SAMPLE_RATE_HZ);
+      }
+
+      // Switches channel only when the other one is clearly better in several evaluations in a row
+      function pickChannel(estR, estG) {
+        if (!estG) return estR;
+        const onGreen = state.activeChannel === 'g';
+        const current = onGreen ? estG : estR;
+        const other = onGreen ? estR : estG;
+        state.channelVotes = other.bpm && other.quality >= current.quality + 12 ? state.channelVotes + 1 : 0;
+        if (state.channelVotes < 3) return current;
+        state.channelVotes = 0;
+        state.activeChannel = onGreen ? 'r' : 'g';
+        return other;
+      }
+
+      // Updates quality, BPM and the signal indicator. The indicator needs a sustained change to
+      // flip in either direction, so one bad evaluation does not turn a good reading into a warning.
+      function updateReading(t, est) {
+        const q = est.bpm ? est.quality : 0;
+        state.evalCount++;
+        state.currentQuality = Math.round(state.evalCount === 1 ? q : state.currentQuality * 0.6 + q * 0.4);
+        updateQualityUI(state.currentQuality);
+
+        state.goodSinceTs = q >= GOOD_ENTER_Q ? (state.goodSinceTs || t) : 0;
+        state.badSinceTs = q < GOOD_EXIT_Q ? (state.badSinceTs || t) : 0;
+        if (!state.signalGood && state.goodSinceTs && t - state.goodSinceTs >= GOOD_ENTER_MS) {
+          state.signalGood = true;
+        } else if (state.signalGood && state.badSinceTs && t - state.badSinceTs >= GOOD_EXIT_MS) {
+          state.signalGood = false;
+        }
+
+        if (state.signalGood && q >= GOOD_EXIT_Q) {
+          state.bpmHistory.push(est.bpm);
+          if (state.bpmHistory.length > 9) state.bpmHistory.shift();
+          state.currentBpm = Math.round(median(state.bpmHistory));
+          els.bpmValue.textContent = String(state.currentBpm);
+          state.finalSamples.push({ bpm: est.bpm, quality: est.quality, channel: state.activeChannel });
+        } else if (!state.signalGood && state.badSinceTs && t - state.badSinceTs >= HIDE_BPM_MS) {
+          // An old number next to a bad signal would look like a valid reading
+          state.bpmHistory = [];
+          state.currentBpm = null;
+          els.bpmValue.textContent = '--';
+        }
+
+        els.ringWrap.classList.toggle('good', state.signalGood);
+        els.ringWrap.classList.toggle('calibrating', !state.signalGood);
+        if (state.signalGood) {
+          els.signalLabel.textContent = 'Buena señal';
+          setStatus('Excelente señal — mantené el dedo quieto.', 'ok');
+        } else if (!state.finalSamples.length && state.validAccumMs < FIRST_READING_MS) {
+          // Still filling the first window: too early to blame the signal
+          els.signalLabel.textContent = 'Calibrando…';
+          setStatus('Quedate quieto… estoy tomando ritmo.', 'warn');
+        } else {
+          els.signalLabel.textContent = 'Señal débil';
+          setStatus('Apoyá la yema sin apretar, cubriendo cámara y flash, y no muevas la mano.', 'warn');
+        }
+      }
+
       // ============================================================
       // CAMERA & TORCH MANAGEMENT
       // ============================================================
+      function supportedModes(mode) {
+        const track = state.track;
+        const caps = track && typeof track.getCapabilities === 'function' ? track.getCapabilities() : {};
+        const set = {};
+        for (const key of ['exposureMode', 'whiteBalanceMode', 'focusMode']) {
+          if (Array.isArray(caps[key]) && caps[key].includes(mode)) set[key] = mode;
+        }
+        return set;
+      }
+
+      // One single call: every change restarts the capture request, and each applyConstraints()
+      // replaces the previous constraints, so the torch must always be included.
+      function applyCameraModes(set) {
+        const full = state.torchActive ? { ...set, torch: true } : set;
+        return state.track.applyConstraints({ advanced: [full] });
+      }
+
+      // Freezes the camera's automatic adjustments once they have adapted to the finger. Those
+      // adjustments change the brightness more than a heartbeat does.
+      function lockCameraControls(t, r, g) {
+        const set = supportedModes('manual');
+        if (!Object.keys(set).length) {
+          state.lockPhase = 'unavailable';
+          return;
+        }
+        state.lockPhase = 'settling';
+        state.lockSettleUntil = t + LOCK_SETTLE_MS;
+        state.lockRef = { r, g };
+        applyCameraModes(set).catch(() => {
+          if (state.lockPhase === 'settling') state.lockPhase = 'unavailable';
+        });
+      }
+
+      // Some phones jump to a different brightness when locked: in that case go back to automatic
+      function finishCameraLock(r, g) {
+        const ref = state.lockRef;
+        const ratio = (r + g) / Math.max(1, ref.r + ref.g);
+        const usable = ratio > 0.6 && ratio < 1.4 && !(r > 252 && ref.r < 245);
+        if (usable) {
+          state.lockPhase = 'locked';
+        } else {
+          state.lockPhase = 'unavailable';
+          applyCameraModes(supportedModes('continuous')).catch(() => {});
+        }
+        resetMeasurementBuffers();
+      }
+
+      function unlockCameraControls() {
+        if (state.lockPhase === 'locked' || state.lockPhase === 'settling') {
+          applyCameraModes(supportedModes('continuous')).catch(() => {});
+          state.lockPhase = 'idle';
+        }
+      }
+
+      // Monotonic clock in ms. mediaTime is the most precise source but it does not share its origin
+      // with performance.now(), so only increments are added, never absolute values from both.
+      // Returns null for a repeated frame.
+      function nextFrameTimestamp(now, mediaTimeSec) {
+        const mt = typeof mediaTimeSec === 'number' && isFinite(mediaTimeSec) ? mediaTimeSec * 1000 : null;
+        const c = state.clock;
+        if (!c) {
+          state.clock = { ts: 1, now, mt, repeats: 0 };
+          return 1;
+        }
+        let delta = now - c.now;
+        if (mt !== null && c.mt !== null) {
+          if (mt === c.mt && c.repeats < 5) {
+            c.repeats++;
+            return null;
+          }
+          if (mt > c.mt) {
+            delta = mt - c.mt;
+            c.repeats = 0;
+          }
+        }
+        c.now = now;
+        c.mt = mt;
+        if (!(delta > 0)) return null;
+        c.ts += delta;
+        return c.ts;
+      }
+
       function sampleVideoFrame() {
         const video = els.video;
         if (!video.videoWidth || !video.videoHeight) return null;
@@ -1974,21 +2147,9 @@
         if (!state.running || state.mode !== 'camera') return;
         const onFrame = (now, metadata) => {
           if (!state.running || state.mode !== 'camera') return;
-          const rgb = sampleVideoFrame();
-          if (rgb) {
-            // Prefer camera hardware presentation timestamp (metadata.mediaTime) when monotonic
-            let ts = now || performance.now();
-            if (metadata && typeof metadata.mediaTime === 'number' && isFinite(metadata.mediaTime)) {
-              const mtMs = metadata.mediaTime * 1000;
-              if (mtMs > state.lastMediaTimeMs && (state.lastMediaTimeMs < 0 || mtMs - state.lastMediaTimeMs < 500)) {
-                state.lastMediaTimeMs = mtMs;
-                ts = mtMs;
-              } else {
-                state.lastMediaTimeMs = mtMs;
-              }
-            }
-            processRgbSample(ts, rgb.r, rgb.g, rgb.b, false);
-          }
+          const ts = nextFrameTimestamp(now || performance.now(), metadata ? metadata.mediaTime : null);
+          const rgb = ts === null ? null : sampleVideoFrame();
+          if (rgb) processRgbSample(ts, rgb.r, rgb.g, rgb.b, false);
           scheduleNextCameraFrame();
         };
 
@@ -2062,19 +2223,6 @@
             els.torchNotice.hidden = false;
           }
 
-          // Lock exposure gently if supported to stabilize PPG amplitude
-          try {
-            const caps = typeof track.getCapabilities === 'function' ? track.getCapabilities() : {};
-            if (caps && Array.isArray(caps.whiteBalanceMode) && caps.whiteBalanceMode.includes('manual')) {
-              await track.applyConstraints({ advanced: [{ whiteBalanceMode: 'manual' }] });
-            }
-            if (caps && Array.isArray(caps.focusMode) && caps.focusMode.includes('manual')) {
-              await track.applyConstraints({ advanced: [{ focusMode: 'manual' }] });
-            }
-          } catch (_) {
-            // Optional hint
-          }
-
           beginSession('camera');
           await tryEnableWakeLock();
           scheduleNextCameraFrame();
@@ -2113,7 +2261,9 @@
         state.activeChannel = 'r';
         state.fingerOn = false;
         state.fingerOnFrames = 0;
-        state.fingerOffFrames = 0;
+        state.fingerOffSince = 0;
+        state.clock = null;
+        state.lockPhase = 'idle';
         resetMeasurementBuffers();
 
         els.ringWrap.classList.add('active');
@@ -2197,36 +2347,30 @@
           ? estimateBpmFromSamples(state.sessionSamplesG, { maxSpanMs: Infinity })
           : null;
 
-        let chosen = fullR;
-        let winCh = 'R';
-        if (fullG && (!chosen || (fullG.quality > chosen.quality + 6 && fullG.bpm))) {
-          chosen = fullG;
-          winCh = 'G';
-        }
+        // Use the channel that gave the most good readings during the session
+        const good = state.finalSamples;
+        const greenCount = good.filter((x) => x.channel === 'g').length;
+        const useGreen = fullG && greenCount * 2 > good.length;
+        const chosen = useGreen ? fullG : fullR;
+        const winCh = useGreen ? 'G' : 'R';
 
-        const acHist = state.finalSamples.map((s) => s.bpm);
-        const acMedian = acHist.length ? median(acHist) : (chosen ? chosen.acBpm : null);
+        const enoughGood = good.length >= 8 && good.length >= state.evalCount * MIN_GOOD_RATIO;
+        const acMedian = enoughGood ? median(good.map((x) => x.bpm)) : null;
         const ibi = chosen && chosen.ibi ? chosen.ibi : null;
         const ibiBpm = ibi && ibi.bpm && ibi.cleanCount >= 4 ? ibi.bpm : null;
 
-        let finalBpmFloat = null;
+        let finalBpmFloat = acMedian;
         let agreeDiff = null;
         if (acMedian && ibiBpm) {
           agreeDiff = Math.abs(acMedian - ibiBpm);
-          if (agreeDiff <= 4.0) {
-            finalBpmFloat = 0.55 * ibiBpm + 0.45 * acMedian;
-          } else {
-            // If they diverge, prefer the higher-periodicity estimate
-            finalBpmFloat = (chosen && chosen.quality >= 60) ? ibiBpm : acMedian;
-          }
-        } else {
-          finalBpmFloat = ibiBpm || acMedian || (chosen ? chosen.bpm : null) || state.currentBpm;
+          // If they diverge, the beat count includes noisy stretches: keep the good-signal median
+          if (agreeDiff <= 4.0) finalBpmFloat = 0.55 * ibiBpm + 0.45 * acMedian;
         }
 
         const finalBpm = finalBpmFloat ? Math.round(finalBpmFloat) : null;
-        const avgQ = state.finalSamples.length
-          ? Math.round(state.finalSamples.reduce((a, s) => a + s.quality, 0) / state.finalSamples.length)
-          : (chosen ? chosen.quality : state.currentQuality);
+        const avgQ = good.length
+          ? Math.round(good.reduce((a, x) => a + x.quality, 0) / good.length)
+          : 0;
 
         stopMeasurement(true);
 
@@ -2235,6 +2379,8 @@
         }
 
         if (!finalBpm) {
+          els.bpmValue.textContent = '--';
+          setProgress(0);
           setStatus('No logré una señal clara. Probá apoyar la yema con menos presión y sin mover la mano.', 'warn');
           return;
         }

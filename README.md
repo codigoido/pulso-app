@@ -53,3 +53,12 @@ function doPost(e) {
 - **Android (Chrome / Edge / Samsung Internet)**: prende el flash automáticamente.
 - **iPhone (Safari)**: iOS no permite que una página web encienda el flash desde el navegador; podés medir acercando la mano a una lámpara o ventana con buena luz.
 - **No es un dispositivo médico**: es una estimación experimental y orientativa. No sirve para diagnóstico.
+
+## Pruebas
+
+Las pruebas corren el código real de `index.html` con señales de cámara simuladas (requiere Node 20 o más, sin instalar nada):
+
+```
+node --test tests/pulso.test.js   # pruebas
+node tests/report.js              # tabla de resultados por escenario
+```
