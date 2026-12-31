@@ -61,4 +61,5 @@ Las pruebas corren el código real de `index.html` con señales de cámara simul
 ```
 node --test tests/pulso.test.js tests/camera.test.js   # pruebas
 node tests/report.js              # tabla de resultados por escenario
+node tests/calibrate.js datos.txt # repite una medición copiada desde la app
 ```

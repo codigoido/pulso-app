@@ -746,6 +746,8 @@
       line-height: 1.45;
     }
 
+    .diag-box { width: 100%; height: 90px; font-size: 0.7rem; }
+
     .disclaimer {
       margin: 2px 0 0;
       text-align: center;
@@ -1099,6 +1101,9 @@
       <button id="demoBtn" class="btn-demo" type="button">
         Probar con señal demo (sin cámara)
       </button>
+
+      <button id="copyDiagBtn" class="btn-demo" type="button" hidden>Copiar datos de la medición</button>
+      <textarea id="diagBox" class="diag-box" readonly hidden aria-label="Datos de la medición"></textarea>
     </section>
 
     <details class="tips">
@@ -1115,7 +1120,7 @@
       Estimación experimental basada en los cambios de luz en la piel (PPG). No es un dispositivo médico ni sirve para diagnóstico.
     </p>
     <!-- Cambiar en cada versión publicada o de prueba -->
-    <p id="appVersion" class="disclaimer">Versión 1.2</p>
+    <p id="appVersion" class="disclaimer">Versión 1.3</p>
   </main>
 
   <!-- Hidden video & offscreen sampling canvas -->
@@ -1200,16 +1205,22 @@
       const STORAGE_GAS_URL_KEY = 'pulso_gas_url_v1';
       const RING_CIRCUMFERENCE = 2 * Math.PI * 108; // 678.58
       const SAMPLE_RATE_HZ = 50;  // uniform resampled grid for DSP
-      const WINDOW_MS = 9500;     // rolling live DSP window
+      const WINDOW_MS = 16500;    // rolling live DSP window
       const WARMUP_MS = 1800;     // let camera auto-exposure & flash settle before final analysis
       const MIN_SIGNAL_MS = 3800; // minimum finger-on time before showing first live BPM
-      const EVAL_EVERY_MS = 250;  // how often BPM/quality are re-estimated (both channels)
+      const EVAL_EVERY_MS = 500;  // how often BPM/quality are re-estimated (all channels)
+      const LIVE_SPANS_MS = [7000, 16000]; // short window recovers fast after moving; long one finds weak pulses
+      // Evidence = autocorrelation peak x sqrt(window seconds), so one threshold fits any window
+      // length. Calibrated with tests/calibrate.js against signals without a pulse.
+      const MIN_EVIDENCE = 1.4;       // when the spectrum shows the same rhythm
+      const MIN_EVIDENCE_ALONE = 2.0; // when it does not
       const FINGER_OFF_MS = 500;  // time without finger before the measurement is reset
-      const GOOD_ENTER_Q = 60, GOOD_ENTER_MS = 700;  // hysteresis of the "good signal" indicator
-      const GOOD_EXIT_Q = 45, GOOD_EXIT_MS = 1500;
+      const READ_ENTER_EVALS = 4;  // accepted evaluations in a row before showing a BPM
+      const READ_EXIT_MS = 2500;   // time without evidence before withdrawing it
+      const GOOD_ENTER_Q = 70, GOOD_EXIT_Q = 55; // "good" vs "moderate" label
+      const MIN_READ_EVALS = 8;    // accepted evaluations needed for a result...
       const FIRST_READING_MS = 7000; // before this, no reading yet means "calibrating", not "weak signal"
       const CHANNEL_NAMES = { r: 'R', g: 'G', x: 'G−R' };
-      const HIDE_BPM_MS = 3000;   // hide the live BPM after this long without good signal
       const MIN_GOOD_RATIO = 0.35; // share of the session with good signal needed for a result
 
       const $ = (id) => document.getElementById(id);
@@ -1217,6 +1228,9 @@
       const els = {
         soundToggleBtn: $('soundToggleBtn'),
         soundIcon: $('soundIcon'),
+        copyDiagBtn: $('copyDiagBtn'),
+        diagBox: $('diagBox'),
+        appVersion: $('appVersion'),
         ringWrap: $('ringWrap'),
         ringProgress: $('ringProgress'),
         bpmValue: $('bpmValue'),
@@ -1280,12 +1294,13 @@
         demoTimerId: null,
         demoStartTime: 0,
         activeChannel: 'r', // 'r' | 'g' | 'x' (green minus red)
-        channelVotes: 0,
         lastEvalTs: 0,
         evalCount: 0,
         signalGood: false,
-        goodSinceTs: 0,      // start of the current streak above GOOD_ENTER_Q
-        badSinceTs: 0,       // start of the current streak below GOOD_EXIT_Q
+        reading: false,      // a trustworthy BPM is being shown
+        acceptedStreak: 0,
+        lastAcceptedTs: 0,
+        diag: null,          // raw data of the last camera session, stays on the phone
         clock: null,         // monotonic frame clock, see nextFrameTimestamp()
         frameTimestamps: [],
         liveFps: 0,
@@ -1522,110 +1537,125 @@
         };
       }
 
-      function estimateAutocorr(filtered, fs) {
-        const trim = Math.round(fs * 0.45);
-        const end = filtered.length - Math.round(fs * 0.14);
-        const len = end - trim;
-        if (len < fs * 2.2) return { bpm: null, quality: 0, rms: 0 };
-
-        const seg = filtered.subarray(trim, end);
-        let mean = 0;
-        for (let i = 0; i < len; i++) mean += seg[i];
-        mean /= len;
-
-        let variance = 0;
-        for (let i = 0; i < len; i++) {
-          const d = seg[i] - mean;
-          variance += d * d;
-        }
-        const rms = Math.sqrt(variance / len);
-        if (rms < 0.01) return { bpm: null, quality: 0, rms };
-
+      // Normalised autocorrelation: how much the signal repeats itself one beat later (0..1)
+      function estimateAutocorr(x, fs) {
+        const n = x.length;
         const lagMin = Math.floor((fs * 60) / 185);
-        const lagMax = Math.min(Math.floor(len * 0.48), Math.ceil((fs * 60) / 42));
-        if (lagMax <= lagMin + 2) return { bpm: null, quality: 0, rms };
+        const lagMax = Math.min(Math.floor(n * 0.45), Math.ceil((fs * 60) / 42));
+        const none = { bpm: null, peak: 0 };
+        if (lagMax <= lagMin + 2) return none;
 
         const corrs = new Float64Array(lagMax + 1);
-        const overlapLen = len - lagMax;
         for (let lag = lagMin; lag <= lagMax; lag++) {
           let num = 0, e0 = 0, e1 = 0;
-          for (let i = 0; i < overlapLen; i++) {
-            const a = seg[i] - mean;
-            const b = seg[i + lag] - mean;
-            num += a * b;
-            e0 += a * a;
-            e1 += b * b;
+          for (let i = 0; i < n - lag; i++) {
+            num += x[i] * x[i + lag];
+            e0 += x[i] * x[i];
+            e1 += x[i + lag] * x[i + lag];
           }
           const denom = Math.sqrt(e0 * e1);
           corrs[lag] = denom > 0 ? num / denom : 0;
         }
 
         const peaks = [];
-        let maxPeakVal = 0;
+        let best = 0;
         for (let lag = lagMin + 1; lag < lagMax; lag++) {
-          const c = corrs[lag];
-          if (c > corrs[lag - 1] && c >= corrs[lag + 1] && c > 0.22) {
-            peaks.push({ lag, val: c });
-            if (c > maxPeakVal) maxPeakVal = c;
+          if (corrs[lag] > corrs[lag - 1] && corrs[lag] >= corrs[lag + 1] && corrs[lag] > 0.1) {
+            peaks.push(lag);
+            best = Math.max(best, corrs[lag]);
           }
         }
-
-        if (!peaks.length || maxPeakVal < 0.28) {
-          return { bpm: null, quality: Math.max(0, Math.round(maxPeakVal * 80)), rms };
-        }
-
-        // First strong peak guard (>= 82% of global max) avoids double-period half-BPM bug
-        const chosen = peaks.find((p) => p.val >= maxPeakVal * 0.82) || peaks[0];
-        const l = chosen.lag;
-        const cMinus = corrs[l - 1], cZero = corrs[l], cPlus = corrs[l + 1];
-        const denom = cMinus - 2 * cZero + cPlus;
-        const delta = Math.abs(denom) > 1e-6 ? Math.max(-0.5, Math.min(0.5, 0.5 * (cMinus - cPlus) / denom)) : 0;
-
-        const bpm = (fs * 60) / (l + delta);
-        const quality = Math.max(0, Math.min(100, Math.round(((maxPeakVal - 0.15) / 0.72) * 100)));
-        if (bpm < 40 || bpm > 190) return { bpm: null, quality: 0, rms };
-        return { bpm, quality, rms };
+        // First strong peak (>= 82% of the maximum) avoids the double-period half-BPM error
+        const l = peaks.find((lag) => corrs[lag] >= best * 0.82);
+        if (!l) return none;
+        const d = corrs[l - 1] - 2 * corrs[l] + corrs[l + 1];
+        const delta = Math.abs(d) > 1e-6 ? Math.max(-0.5, Math.min(0.5, (0.5 * (corrs[l - 1] - corrs[l + 1])) / d)) : 0;
+        return { bpm: (fs * 60) / (l + delta), peak: best };
       }
 
-      function estimateBpmFromSamples(samples, opts = {}) {
-        const fs = opts.sampleHz || SAMPLE_RATE_HZ;
-        const maxSpanMs = opts.maxSpanMs ?? 8500;
-        const uniform = resampleUniform(samples, fs, maxSpanMs);
-        if (uniform.length < fs * 3.0) {
-          return { bpm: null, quality: 0, filtered: new Float64Array(0), rms: 0, ibi: null, acBpm: null };
+      // Dominant rhythm in the spectrum, counting its second harmonic. Works on the derivative so
+      // slow drifts do not win over the pulse. Independent check for the autocorrelation.
+      function estimateSpectrum(x, fs) {
+        const step = Math.max(1, Math.round(fs / 12.5)); // x is already limited to 3.5 Hz
+        const n = Math.floor((x.length - 1) / step);
+        const lo = 40, hi = 200;
+        const v = new Float64Array(n);
+        for (let i = 0; i < n; i++) {
+          v[i] = (x[i * step + 1] - x[i * step]) * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n));
         }
-
-        const filtered = bandpassFilter(removeSteps(uniform), fs);
-        const acWindow = filtered.length > fs * 9 ? filtered.subarray(filtered.length - fs * 9) : filtered;
-        const ac = estimateAutocorr(acWindow, fs);
-        const ibi = detectPeaksIbi(filtered, fs);
-
-        let fusedBpm = ac.bpm;
-        if (ac.bpm && ibi.bpm && Math.abs(ac.bpm - ibi.bpm) <= 4.0) {
-          // Cross-validated fusion: slight preference for exact peak-to-peak timing
-          fusedBpm = 0.55 * ibi.bpm + 0.45 * ac.bpm;
-        } else if (!ac.bpm && ibi.bpm && ibi.cleanCount >= 4) {
-          fusedBpm = ibi.bpm;
+        const power = new Float64Array(hi - lo + 1);
+        for (let b = lo; b <= hi; b++) {
+          // Goertzel: one multiplication per sample, cheap enough to run while filming
+          const k = 2 * Math.cos((2 * Math.PI * b * step) / 60 / fs);
+          let s1 = 0, s2 = 0;
+          for (let i = 0; i < n; i++) {
+            const s0 = v[i] + k * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+          }
+          power[b - lo] = s1 * s1 + s2 * s2 - k * s1 * s2;
         }
-
-        // Noise can look periodic for a few seconds. A real pulse also has regular beats, and both
-        // methods see the same rhythm; otherwise the reading is not trustworthy.
-        const agree = ac.bpm && ibi.bpm
-          && Math.abs(ac.bpm - ibi.bpm) <= Math.max(4, ac.bpm * 0.07)
-          && ibi.cleanCount >= (ibi.beatCount - 1) * 0.7;
-
-        return {
-          bpm: fusedBpm,
-          acBpm: ac.bpm,
-          ibi,
-          quality: agree ? ac.quality : Math.min(ac.quality, 30),
-          filtered,
-          rms: ac.rms,
+        const half = Math.max(3, Math.round((75 * fs) / x.length));
+        const around = (b) => {
+          let e = 0;
+          for (let j = Math.max(lo, b - half); j <= Math.min(hi, b + half); j++) e += power[j - lo];
+          return e;
         };
+        let bestB = null, best = 0;
+        for (let b = lo + 2; b <= 185; b++) {
+          if (power[b - lo] < power[b - lo - 1]) continue;
+          const e = around(b);
+          const score = e + 0.6 * Math.min(e, 2 * b <= hi ? around(2 * b) : 0);
+          if (score > best) { best = score; bestB = b; }
+        }
+        if (!bestB) return null;
+        let m = 0, tot = 0;
+        for (let j = Math.max(lo, bestB - half); j <= Math.min(hi, bestB + half); j++) {
+          m += power[j - lo] * j;
+          tot += power[j - lo];
+        }
+        return tot > 0 ? m / tot : null;
+      }
+
+      // -> { bpm, evidence, accepted, quality 0..100, filtered, ibi }
+      function estimateBpmFromSamples(samples, maxSpanMs = LIVE_SPANS_MS[0]) {
+        const fs = SAMPLE_RATE_HZ;
+        const none = { bpm: null, evidence: 0, accepted: false, quality: 0, filtered: new Float64Array(0) };
+        const uniform = resampleUniform(samples, fs, maxSpanMs);
+        if (uniform.length < fs * 3.0) return none;
+        const all = bandpassFilter(removeSteps(uniform), fs);
+        const trim = Math.round(fs * 0.3); // filter edges
+        const x = all.subarray(trim, all.length - trim);
+        let energy = 0;
+        for (let i = 0; i < x.length; i++) energy += x[i] * x[i];
+        if (Math.sqrt(energy / x.length) < 0.004) return { ...none, filtered: all };
+
+        const ac = estimateAutocorr(x, fs);
+        if (!ac.bpm) return { ...none, filtered: all };
+        const spectrumBpm = estimateSpectrum(x, fs);
+        const evidence = ac.peak * Math.sqrt(x.length / fs);
+        const agree = spectrumBpm !== null && Math.abs(spectrumBpm - ac.bpm) <= Math.max(4, ac.bpm * 0.06);
+        const need = agree ? MIN_EVIDENCE : MIN_EVIDENCE_ALONE;
+        // 50% = just enough to trust the BPM
+        const quality = Math.max(0, Math.min(100, Math.round((evidence / need) * 50)));
+        return { bpm: ac.bpm, evidence, accepted: evidence >= need, quality, filtered: all };
+      }
+
+      // Best evidence among the three channels and the given windows
+      function estimateBest(channels, spans, preferred) {
+        let best = null;
+        for (const ch of Object.keys(channels)) {
+          for (const span of spans) {
+            const e = { ...estimateBpmFromSamples(channels[ch], span), channel: ch };
+            e.rank = (e.quality + e.evidence) * (ch === preferred ? 1.15 : 1);
+            if (!best || e.rank > best.rank) best = e;
+          }
+        }
+        return best;
       }
 
       // Expose for quick automated sanity checks
-      window.__pulsoDSP = { toDensity, removeSteps, resampleUniform, bandpassFilter, detectPeaksIbi, estimateAutocorr, estimateBpmFromSamples };
+      window.__pulsoDSP = { toDensity, removeSteps, resampleUniform, bandpassFilter, detectPeaksIbi, estimateAutocorr, estimateSpectrum, estimateBpmFromSamples, estimateBest };
 
       // ============================================================
       // REALISTIC PPG WAVEFORM GENERATOR (DEMO MODE)
@@ -1762,7 +1792,7 @@
         const mid = (max + min) / 2;
         const scaleY = (h - padY * 2) / span;
 
-        const isGood = state.signalGood && state.fingerOn;
+        const isGood = state.reading && state.fingerOn;
         const strokeColor = isGood ? '#2FD18B' : state.fingerOn ? '#FF6B79' : '#556072';
 
         // Soft vertical fill under wave
@@ -1805,12 +1835,12 @@
         state.finalSamples = [];
         state.frameTimestamps = [];
         state.liveFps = 0;
-        state.channelVotes = 0;
         state.lastEvalTs = 0;
         state.evalCount = 0;
         state.signalGood = false;
-        state.goodSinceTs = 0;
-        state.badSinceTs = 0;
+        state.reading = false;
+        state.acceptedStreak = 0;
+        state.lastAcceptedTs = 0;
         state.currentBpm = null;
         state.currentQuality = 0;
         state.validAccumMs = 0;
@@ -1820,6 +1850,7 @@
 
       function processRgbSample(t, r, g, b, forceFinger = false) {
         paintLensColor(r, g, b);
+        recordDiagFrame(t, r, g, b);
 
         // Live FPS tracker
         state.frameTimestamps.push(t);
@@ -1905,13 +1936,12 @@
         const evaluate = state.validAccumMs >= MIN_SIGNAL_MS && t - state.lastEvalTs >= EVAL_EVERY_MS;
         let est = null;
         if (evaluate) {
-          est = forceFinger
-            ? estimateBpmFromSamples(state.rawSamplesR)
-            : pickChannel({
-              r: estimateBpmFromSamples(state.rawSamplesR),
-              g: estimateBpmFromSamples(state.rawSamplesG),
-              x: estimateBpmFromSamples(state.rawSamplesX),
-            });
+          est = estimateBest(
+            forceFinger ? { r: state.rawSamplesR } : { r: state.rawSamplesR, g: state.rawSamplesG, x: state.rawSamplesX },
+            LIVE_SPANS_MS,
+            state.activeChannel
+          );
+          state.activeChannel = est.channel;
         }
         const filtered = est
           ? est.filtered
@@ -1971,65 +2001,106 @@
       }
 
       function filterForDisplay(samples) {
-        const uniform = resampleUniform(samples, SAMPLE_RATE_HZ, 8500);
+        const uniform = resampleUniform(samples, SAMPLE_RATE_HZ, 7000);
         return bandpassFilter(removeSteps(uniform), SAMPLE_RATE_HZ);
       }
 
-      // Switches channel only when another one is clearly better in several evaluations in a row
-      function pickChannel(ests) {
-        const current = ests[state.activeChannel];
-        let best = state.activeChannel;
-        for (const ch of ['r', 'g', 'x']) {
-          if (ests[ch].bpm && ests[ch].quality > ests[best].quality) best = ch;
-        }
-        state.channelVotes = ests[best].quality >= current.quality + 12 ? state.channelVotes + 1 : 0;
-        if (state.channelVotes < 3) return current;
-        state.channelVotes = 0;
-        state.activeChannel = best;
-        return ests[best];
-      }
-
-      // Updates quality, BPM and the signal indicator. The indicator needs a sustained change to
-      // flip in either direction, so one bad evaluation does not turn a good reading into a warning.
+      // Shows a BPM only with enough evidence of a pulse, and keeps it through short interruptions
       function updateReading(t, est) {
-        const q = est.bpm ? est.quality : 0;
         state.evalCount++;
-        state.currentQuality = Math.round(state.evalCount === 1 ? q : state.currentQuality * 0.6 + q * 0.4);
+        state.currentQuality = Math.round(state.evalCount === 1 ? est.quality : state.currentQuality * 0.5 + est.quality * 0.5);
         updateQualityUI(state.currentQuality);
+        recordDiagEval(t, est);
 
-        state.goodSinceTs = q >= GOOD_ENTER_Q ? (state.goodSinceTs || t) : 0;
-        state.badSinceTs = q < GOOD_EXIT_Q ? (state.badSinceTs || t) : 0;
-        if (!state.signalGood && state.goodSinceTs && t - state.goodSinceTs >= GOOD_ENTER_MS) {
-          state.signalGood = true;
-        } else if (state.signalGood && state.badSinceTs && t - state.badSinceTs >= GOOD_EXIT_MS) {
-          state.signalGood = false;
-        }
-
-        if (state.signalGood && q >= GOOD_EXIT_Q) {
+        if (est.accepted) {
+          state.acceptedStreak++;
+          state.lastAcceptedTs = t;
+          state.finalSamples.push({ bpm: est.bpm, quality: est.quality, channel: est.channel });
           state.bpmHistory.push(est.bpm);
-          if (state.bpmHistory.length > 9) state.bpmHistory.shift();
-          state.currentBpm = Math.round(median(state.bpmHistory));
+          if (state.bpmHistory.length > 7) state.bpmHistory.shift();
+          const recent = state.bpmHistory.slice(-READ_ENTER_EVALS);
+          const steady = Math.max(...recent) - Math.min(...recent) <= Math.max(6, est.bpm * 0.08);
+          if (state.acceptedStreak >= READ_ENTER_EVALS && steady) state.reading = true;
+        } else {
+          state.acceptedStreak = 0;
+          if (t - state.lastAcceptedTs >= READ_EXIT_MS) {
+            state.reading = false;
+            state.bpmHistory = [];
+          }
+        }
+        state.signalGood = state.reading && state.currentQuality >= (state.signalGood ? GOOD_EXIT_Q : GOOD_ENTER_Q);
+
+        els.ringWrap.classList.toggle('good', state.reading);
+        els.ringWrap.classList.toggle('calibrating', !state.reading);
+        if (state.reading) {
+          if (state.bpmHistory.length) state.currentBpm = Math.round(median(state.bpmHistory));
           els.bpmValue.textContent = String(state.currentBpm);
-          state.finalSamples.push({ bpm: est.bpm, quality: est.quality, channel: state.activeChannel });
-        } else if (!state.signalGood && state.badSinceTs && t - state.badSinceTs >= HIDE_BPM_MS) {
-          // An old number next to a bad signal would look like a valid reading
-          state.bpmHistory = [];
+          els.signalLabel.textContent = state.signalGood ? 'Buena señal' : 'Señal moderada';
+          setStatus('Leyendo tu pulso — mantené el dedo quieto.', 'ok');
+        } else {
+          // An old number next to a lost signal would look like a valid reading
           state.currentBpm = null;
           els.bpmValue.textContent = '--';
+          const early = !state.finalSamples.length && state.validAccumMs < FIRST_READING_MS;
+          els.signalLabel.textContent = early ? 'Calibrando…' : 'Buscando pulso…';
+          setStatus(
+            early
+              ? 'Quedate quieto… estoy tomando ritmo.'
+              : 'Todavía no distingo el pulso. Quedate quieto unos segundos, con la yema cubriendo cámara y flash.',
+            'warn'
+          );
         }
+      }
 
-        els.ringWrap.classList.toggle('good', state.signalGood);
-        els.ringWrap.classList.toggle('calibrating', !state.signalGood);
-        if (state.signalGood) {
-          els.signalLabel.textContent = 'Buena señal';
-          setStatus('Excelente señal — mantené el dedo quieto.', 'ok');
-        } else if (!state.finalSamples.length && state.validAccumMs < FIRST_READING_MS) {
-          // Still filling the first window: too early to blame the signal
-          els.signalLabel.textContent = 'Calibrando…';
-          setStatus('Quedate quieto… estoy tomando ritmo.', 'warn');
-        } else {
-          els.signalLabel.textContent = 'Señal débil';
-          setStatus('Apoyá la yema sin apretar, cubriendo cámara y flash, y no muevas la mano.', 'warn');
+      // ============================================================
+      // DIAGNOSTIC DATA (stays on the phone unless the person copies it)
+      // ============================================================
+      function startDiag() {
+        const settings = state.track && typeof state.track.getSettings === 'function' ? state.track.getSettings() : {};
+        const keep = ['width', 'height', 'frameRate', 'torch', 'exposureMode', 'exposureTime', 'iso', 'whiteBalanceMode', 'focusMode'];
+        const camera = {};
+        for (const k of keep) if (settings[k] !== undefined) camera[k] = settings[k];
+        state.diag = { camera, frames: [], evals: [], lastT: 0, last: [0, 0, 0] };
+      }
+
+      // Differences in base 36 keep a 30 s session small enough to paste in a chat
+      function recordDiagFrame(t, r, g, b) {
+        const d = state.diag;
+        if (!d || d.frames.length >= 2400) return;
+        const now = [r, g, b].map((v) => Math.round(v * 20));
+        const cells = [Math.round(t) - d.lastT, now[0] - d.last[0], now[1] - d.last[1], now[2] - d.last[2]];
+        d.frames.push(cells.map((v) => v.toString(36)).join(','));
+        d.lastT = Math.round(t);
+        d.last = now;
+      }
+
+      function recordDiagEval(t, est) {
+        if (state.diag) state.diag.evals.push(`${Math.round(t / 100)},${Math.round(est.bpm || 0)},${est.evidence.toFixed(2)},${est.channel}${est.accepted ? '+' : '-'}`);
+      }
+
+      function diagText() {
+        const d = state.diag;
+        return [
+          `PULSO v${els.appVersion.textContent.replace(/[^0-9.]/g, '')}`,
+          navigator.userAgent,
+          JSON.stringify(d.camera),
+          `E ${d.evals.join(' ')}`,
+          `F ${d.frames.join(' ')}`,
+          'FIN',
+        ].join('\n');
+      }
+
+      async function copyDiag() {
+        if (!state.diag) return;
+        const text = diagText();
+        try {
+          await navigator.clipboard.writeText(text);
+          els.copyDiagBtn.textContent = '¡Copiado! Pegalo en el chat';
+        } catch (_) {
+          els.diagBox.value = text;
+          els.diagBox.hidden = false;
+          els.diagBox.select();
+          els.copyDiagBtn.textContent = 'Copiá el texto de abajo';
         }
       }
 
@@ -2225,6 +2296,12 @@
         state.clock = null;
         resetMeasurementBuffers();
 
+        if (mode === 'camera') startDiag();
+        else state.diag = null;
+        els.copyDiagBtn.hidden = true;
+        els.copyDiagBtn.textContent = 'Copiar datos de la medición';
+        els.diagBox.hidden = true;
+
         els.ringWrap.classList.add('active');
         els.ringWrap.classList.remove('good', 'calibrating', 'beat');
         els.waveIdleHint.classList.add('hidden');
@@ -2283,6 +2360,7 @@
         els.startBtn.classList.remove('stop');
         els.startBtn.innerHTML = '<span>Medir pulso</span>';
         els.demoBtn.hidden = false;
+        els.copyDiagBtn.hidden = !(state.diag && state.diag.frames.length > 60);
         els.modeTag.hidden = true;
         els.waveIdleHint.classList.remove('hidden');
         els.signalLabel.textContent = 'En espera';
@@ -2299,31 +2377,36 @@
         const durationUsed = state.durationSec;
 
         // Global full-session analysis (after 1.8s warm-up) for maximum accuracy
-        // on the channel that gave the most good readings during the session
+        // Whole session on the three channels: the longest window finds the weakest pulses
+        const channels = modeUsed === 'demo'
+          ? { r: state.sessionSamplesR }
+          : { r: state.sessionSamplesR, g: state.sessionSamplesG, x: state.sessionSamplesX };
+        const full = estimateBest(channels, [Infinity], state.activeChannel);
+        const winCh = CHANNEL_NAMES[full.channel];
         const good = state.finalSamples;
-        const count = (ch) => good.filter((x) => x.channel === ch).length;
-        const winKey = ['r', 'g', 'x'].reduce((a, b) => (count(b) > count(a) ? b : a));
-        const winCh = CHANNEL_NAMES[winKey];
-        const session = { r: state.sessionSamplesR, g: state.sessionSamplesG, x: state.sessionSamplesX }[winKey];
-        const chosen = session.length > 60 ? estimateBpmFromSamples(session, { maxSpanMs: Infinity }) : null;
+        const enoughGood = good.length >= MIN_READ_EVALS && good.length >= state.evalCount * MIN_GOOD_RATIO;
+        const liveBpm = enoughGood ? median(good.map((x) => x.bpm)) : null;
+        // Without steady live readings, the whole-session estimate needs more evidence and some
+        // live support; movement alone can look rhythmic once.
+        const support = good.filter((x) => Math.abs(x.bpm - full.bpm) <= 6).length;
+        const sessionOk = full.accepted && (enoughGood || (full.evidence >= 1.9 && support >= 5));
+        const sessionBpm = sessionOk ? full.bpm : null;
+        const ibi = detectPeaksIbi(full.filtered, SAMPLE_RATE_HZ);
 
-        const enoughGood = good.length >= 8 && good.length >= state.evalCount * MIN_GOOD_RATIO;
-        const acMedian = enoughGood ? median(good.map((x) => x.bpm)) : null;
-        const ibi = chosen && chosen.ibi ? chosen.ibi : null;
-        const ibiBpm = ibi && ibi.bpm && ibi.cleanCount >= 4 ? ibi.bpm : null;
-
-        let finalBpmFloat = acMedian;
+        let finalBpmFloat = liveBpm || sessionBpm;
         let agreeDiff = null;
-        if (acMedian && ibiBpm) {
-          agreeDiff = Math.abs(acMedian - ibiBpm);
-          // If they diverge, the beat count includes noisy stretches: keep the good-signal median
-          if (agreeDiff <= 4.0) finalBpmFloat = 0.55 * ibiBpm + 0.45 * acMedian;
+        if (liveBpm && sessionBpm) {
+          agreeDiff = Math.abs(liveBpm - sessionBpm);
+          if (agreeDiff <= 4) finalBpmFloat = (liveBpm + sessionBpm) / 2;
         }
+        // Beat-to-beat timing is the most exact, but only trusted when it matches the rhythm found
+        const ibiOk = finalBpmFloat && ibi.bpm && ibi.cleanCount >= 4 && Math.abs(ibi.bpm - finalBpmFloat) <= 4;
+        if (ibiOk) finalBpmFloat = 0.55 * ibi.bpm + 0.45 * finalBpmFloat;
 
         const finalBpm = finalBpmFloat ? Math.round(finalBpmFloat) : null;
         const avgQ = good.length
           ? Math.round(good.reduce((a, x) => a + x.quality, 0) / good.length)
-          : 0;
+          : full.quality;
 
         stopMeasurement(true);
 
@@ -2334,7 +2417,7 @@
         if (!finalBpm) {
           els.bpmValue.textContent = '--';
           setProgress(0);
-          setStatus('No logré una señal clara. Probá apoyar la yema con menos presión y sin mover la mano.', 'warn');
+          setStatus('No logré distinguir el pulso. Tocá "Copiar datos de la medición" y pegalos en el chat para revisarlos.', 'warn');
           return;
         }
 
@@ -2343,8 +2426,8 @@
         setStatus('¡Medición lista! Podés ver la precisión abajo y guardarla.', 'ok');
 
         const qText = qualityLabelText(avgQ);
-        const beatsText = ibi && ibi.beatCount ? String(ibi.beatCount) : '--';
-        const ibiText = ibi && ibi.meanIbi ? `${Math.round(ibi.meanIbi)} ms` : '--';
+        const beatsText = ibiOk && ibi.beatCount ? String(ibi.beatCount) : '--';
+        const ibiText = ibiOk && ibi.meanIbi ? `${Math.round(ibi.meanIbi)} ms` : '--';
         const agreeText = agreeDiff !== null
           ? `±${agreeDiff.toFixed(1).replace('.', ',')}`
           : (qText === 'Alta' ? 'Buena' : qText);
@@ -2530,6 +2613,7 @@
 
       els.startBtn.addEventListener('click', startCamera);
       els.demoBtn.addEventListener('click', startDemo);
+      els.copyDiagBtn.addEventListener('click', copyDiag);
       els.saveResultBtn.addEventListener('click', handleSaveResult);
       els.dismissResultBtn.addEventListener('click', () => {
         hideResultCard();
