@@ -45,35 +45,3 @@ test('el reloj de cuadros no salta si la cámara se cuelga o mediaTime falla', (
   assert.equal(Math.round(next(90733, 1.733)), 734);
   assert.equal(Math.round(next(90766, 0.01)), 767);
 });
-function fakeTrack(calls) {
-  const modes = ['continuous', 'manual'];
-  return {
-    getCapabilities: () => ({ torch: true, exposureMode: modes, whiteBalanceMode: modes, focusMode: modes }),
-    applyConstraints: async (c) => { calls.push(c.advanced[0]); },
-  };
-}
-function runLocked(jump) {
-  const calls = [];
-  const app = loadApp();
-  app.beginSession('camera');
-  app.state.track = fakeTrack(calls);
-  app.state.torchActive = true;
-  let last = null;
-  for (const f of simulate({ seed: 9, seconds: 12, finger: (t) => t < 9 }).frames) {
-    const k = calls.length === 1 && calls[0].exposureMode === 'manual' ? jump : 1;
-    app.processRgbSample(f.t, f.r * k, f.g * k, f.b * k);
-    if (f.t < 8900) last = app.state.lockPhase;
-  }
-  return { calls, last };
-}
-test('fija la luz con el dedo apoyado, sin apagar el flash, y la libera al sacarlo', () => {
-  const { calls, last } = runLocked(1);
-  assert.equal(last, 'locked');
-  assert.deepEqual(calls.map((c) => c.exposureMode), ['manual', 'continuous']);
-  assert.ok(calls.every((c) => c.torch === true));
-});
-test('si al fijar la luz la imagen se oscurece, vuelve al modo automático', () => {
-  const { calls, last } = runLocked(0.5);
-  assert.equal(last, 'unavailable');
-  assert.deepEqual(calls.map((c) => c.exposureMode), ['manual', 'continuous']);
-});

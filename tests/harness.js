@@ -53,6 +53,9 @@ function simulate(o = {}) {
   const c = Object.assign({
     seed: 1, bpm: 70, seconds: 45, fps: 30, jitterMs: 2, r: 200, g: 40, b: 25,
     ampR: 0.012, ampG: 0.03, noise: 0.12, hrv: 0.03, beatSd: 0.012, notch: 0.36,
+    // El verde no responde igual que el rojo: ni al movimiento (la sangre lo absorbe más) ni a la
+    // exposición (curva de tono de la cámara).
+    motionG: 1.5, expG: 1.15,
     drift: 0.004, spread: 14, exposure: () => 1, motion: () => 0, finger: () => true, dropout: () => false,
   }, o);
   const R = rng(c.seed);
@@ -78,7 +81,7 @@ function simulate(o = {}) {
     const e = c.exposure(t, R), m = c.motion(t, R);
     const n = () => c.noise * R.n();
     frames.push(c.finger(t)
-      ? { t: t * 1000, r: px(c.r, e * (1 - c.ampR * p + slow + m)) + n(), g: px(c.g, e * (1 - c.ampG * p + slow + m)) + n(), b: px(c.b, e * (1 + m)) + n() }
+      ? { t: t * 1000, r: px(c.r, e * (1 - c.ampR * p + slow + m)) + n(), g: px(c.g, Math.pow(e, c.expG) * (1 - c.ampG * p + slow + c.motionG * m)) + n(), b: px(c.b, e * (1 + m)) + n() }
       : { t: t * 1000, r: 120 + 3 * R.n(), g: 115 + 3 * R.n(), b: 108 + 3 * R.n() });
   }
   const real = beats.filter((b) => b > 0 && b < c.seconds);

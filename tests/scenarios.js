@@ -7,6 +7,7 @@ const still = {
   'ritmo respiratorio marcado': { hrv: 0.09 },
   'señal débil': { ampR: 0.003, ampG: 0.006 },
   'exposición auto: saltos 3%': { exposure: step(ae, 0.03) }, 'exposición auto: saltos 8%': { exposure: step(ae, 0.08) },
+  'exposición auto: rampas 8%': { exposure: (t) => ae.reduce((k, x, i) => k * (1 + (i % 2 ? -0.08 : 0.08) * Math.max(0, Math.min(1, (t - x) / 0.4))), 1) },
   'rojo al borde de saturar': { r: 247, spread: 6, g: 12, ampG: 0.006, noise: 0.15 },
   'rojo saturado': { r: 290, g: 70 },
   'dedo sobreexpuesto (verde alto)': { r: 262, g: 186, b: 120, exposure: (t) => 1 + 0.05 * Math.sin(t * 0.9) },
