@@ -21,7 +21,7 @@ function fakeElement() {
 function loadApp(file = path.join(__dirname, '..', 'index.html')) {
   const html = fs.readFileSync(file, 'utf8');
   let src = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'));
-  const hook = 'window.__app = { state, els, processRgbSample, beginSession, scheduleNextCameraFrame, clockTest: typeof nextFrameTimestamp === "function" ? nextFrameTimestamp : null };\n';
+  const hook = 'window.__app = { state, els, processRgbSample, beginSession, scheduleNextCameraFrame, diagText, clockTest: typeof nextFrameTimestamp === "function" ? nextFrameTimestamp : null };\n';
   const end = src.lastIndexOf('})();');
   src = src.slice(0, end) + hook + src.slice(end);
   const byId = {};
@@ -88,6 +88,33 @@ function simulate(o = {}) {
   return { frames, trueBpm: (60 * (real.length - 1)) / (real[real.length - 1] - real[0]), cfg: c };
 }
 
+// Dedo real con señal sucia: micromovimientos y ruido lento en la misma banda que el pulso.
+// Con level 1 la app 1.2 dibujaba la onda pero casi nunca daba lectura. pulse 0 = sin pulso.
+function simulateDirty(seed, level = 1, pulse = 1) {
+  const R = rng(seed * 7 + 3);
+  let a = 0, b = 0, c = 0;
+  const sim = simulate({
+    seed, seconds: 34, bpm: 52 + R.u() * 50, ampR: 0.008 * pulse, ampG: 0.018 * pulse, noise: 0.25,
+    hrv: 0.04, beatSd: 0.03, notch: 0.2 + 0.4 * R.u(),
+    motion: (t, r) => { a = 0.9 * a + 0.0015 * level * r.n(); b = 0.995 * b + 0.0008 * level * r.n(); return a + b; },
+  });
+  for (const f of sim.frames) { c = 0.9 * c + 0.12 * level * R.n(); f.r += c; f.g += c * 0.5; }
+  return sim;
+}
+
+// Lee el texto del botón "Copiar datos de la medición"
+function parseDiag(text) {
+  const line = (k) => (text.split('\n').find((l) => l.startsWith(k + ' ')) || '').slice(2).trim();
+  let t = 0, v = [0, 0, 0];
+  const frames = line('F').split(' ').filter(Boolean).map((cell) => {
+    const d = cell.split(',').map((x) => parseInt(x, 36));
+    t += d[0];
+    v = v.map((x, i) => x + d[i + 1]);
+    return { t, r: v[0] / 20, g: v[1] / 20, b: v[2] / 20 };
+  });
+  return { header: text.split('\n').slice(0, 3), evals: line('E').split(' '), frames };
+}
+
 // Pasa los cuadros por processRgbSample y registra qué vería la persona.
 function runSession(sim, { file, durationSec = 30 } = {}) {
   const app = loadApp(file);
@@ -101,15 +128,17 @@ function runSession(sim, { file, durationSec = 30 } = {}) {
     log.push({ t: f.t, label: app.els.signalLabel.textContent, bpm: Number(app.els.bpmValue.textContent) || null, q: app.state.currentQuality, ch: app.state.activeChannel });
   }
   const after = log.filter((x) => x.t > 9000);
-  const good = after.filter((x) => x.label === 'Buena señal');
+  const reading = (x) => /^(Buena señal|Señal moderada)$/.test(x.label) && x.bpm !== null;
+  const good = after.filter(reading);
   let flips = 0;
-  for (let i = 1; i < after.length; i++) if ((after[i].label === 'Buena señal') !== (after[i - 1].label === 'Buena señal')) flips++;
+  for (let i = 1; i < after.length; i++) if (reading(after[i]) !== reading(after[i - 1])) flips++;
+  const wrong = after.filter((x) => x.bpm && !(sim.cfg && sim.cfg.ampR > 0 && Math.abs(x.bpm - sim.trueBpm) <= 5));
   const errs = after.filter((x) => x.bpm).map((x) => Math.abs(x.bpm - sim.trueBpm));
   const res = app.state.pendingResult;
   return {
-    app, log, endedAt, flips, goodPct: after.length ? Math.round((100 * good.length) / after.length) : 0,
+    app, log, endedAt, flips, wrongPct: after.length ? (100 * wrong.length) / after.length : 0, goodPct: after.length ? Math.round((100 * good.length) / after.length) : 0,
     liveErr: errs.length ? Math.max(...errs) : null, finalBpm: res ? res.bpm : null, quality: res ? res.qualityScore : null,
     finalErr: res ? Math.abs(res.bpm - sim.trueBpm) : null, status: app.els.statusText.innerHTML,
   };
 }
-module.exports = { loadApp, simulate, runSession, rng };
+module.exports = { loadApp, simulate, simulateDirty, parseDiag, runSession, rng };
