@@ -471,6 +471,40 @@
       gap: 10px;
     }
 
+    .result-stats {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .stat-box {
+      background: #0F1319;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 8px 10px;
+      text-align: center;
+    }
+
+    .stat-val {
+      font-size: 0.96rem;
+      font-weight: 650;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stat-label {
+      font-size: 0.69rem;
+      color: var(--text-dim);
+      margin-top: 2px;
+      letter-spacing: 0.02em;
+    }
+
+    .icon-btn.sound-on {
+      border-color: rgba(47, 209, 139, 0.42);
+      color: #8CF0C3;
+      background: rgba(47, 209, 139, 0.1);
+    }
+
     .result-title {
       font-size: 0.85rem;
       color: var(--text-muted);
@@ -937,6 +971,12 @@
       </div>
 
       <div class="header-actions">
+        <button id="soundToggleBtn" class="icon-btn" type="button" aria-pressed="false" aria-label="Activar sonido en cada latido" title="Sonido en cada latido">
+          <svg id="soundIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11 5L6 9H2v6h4l5 4V5z"/>
+            <path d="M23 9l-6 6M17 9l6 6"/>
+          </svg>
+        </button>
         <button id="openHistoryBtn" class="icon-btn" type="button" aria-label="Ver historial de mediciones">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="9"/>
@@ -968,7 +1008,7 @@
           </svg>
           <div id="bpmValue" class="bpm-value">--</div>
           <div class="bpm-unit">LPM</div>
-          <div id="timerLabel" class="timer-label">15 s</div>
+          <div id="timerLabel" class="timer-label">30 s</div>
         </div>
       </div>
 
@@ -1013,6 +1053,21 @@
         <div class="result-bpm"><span id="resultBpm" style="font-size:1.5rem; font-weight:700; color:var(--text); margin:0;">--</span><span>LPM</span></div>
       </div>
 
+      <div id="resultStats" class="result-stats">
+        <div class="stat-box">
+          <div id="statBeats" class="stat-val">--</div>
+          <div class="stat-label">Latidos</div>
+        </div>
+        <div class="stat-box">
+          <div id="statIbi" class="stat-val">--</div>
+          <div class="stat-label">IBI prom.</div>
+        </div>
+        <div class="stat-box">
+          <div id="statAgree" class="stat-val">--</div>
+          <div class="stat-label">Coincidencia</div>
+        </div>
+      </div>
+
       <div class="tag-row" role="group" aria-label="Momento de la medición">
         <button class="tag-chip selected" type="button" data-tag="Reposo">Reposo</button>
         <button class="tag-chip" type="button" data-tag="Caminando">Caminando</button>
@@ -1029,10 +1084,11 @@
 
     <section class="controls">
       <div class="duration-row">
-        <span>Duración de medición</span>
+        <span>Duración <small style="color:var(--text-dim);">(30–60 s = más preciso)</small></span>
         <div class="segmented" role="group" aria-label="Duración">
-          <button type="button" class="seg-btn active" data-duration="15">15 s</button>
-          <button type="button" class="seg-btn" data-duration="30">30 s</button>
+          <button type="button" class="seg-btn" data-duration="15">15 s</button>
+          <button type="button" class="seg-btn active" data-duration="30">30 s</button>
+          <button type="button" class="seg-btn" data-duration="60">60 s</button>
         </div>
       </div>
 
@@ -1050,8 +1106,8 @@
       <ul class="tips-list">
         <li>Apoyá la yema del índice cubriendo la <strong>lente principal y el flash</strong> al mismo tiempo.</li>
         <li><strong>No aprietes fuerte</strong>: si hacés mucha presión cortás la circulación de la punta del dedo y la onda se aplana.</li>
-        <li>Mantené la mano apoyada sobre una mesa y respirá tranquilo durante los segundos de medición.</li>
-        <li>Requiere <strong>HTTPS</strong> (en Netlify funciona directo; no funciona dentro del iframe de Google Apps Script).</li>
+        <li>Mantené la mano apoyada sobre una mesa y respirá tranquilo. Activá el ícono de <strong>parlante</strong> arriba para comparar el bip con tu muñeca.</li>
+        <li>Elegí <strong>30 s o 60 s</strong>: al contar más latidos, el error por redondeo baja a menos de ±1 LPM.</li>
       </ul>
     </details>
 
@@ -1062,7 +1118,7 @@
 
   <!-- Hidden video & offscreen sampling canvas -->
   <video id="cameraVideo" class="sr-video" playsinline muted autoplay></video>
-  <canvas id="sampleCanvas" width="40" height="40" hidden></canvas>
+  <canvas id="sampleCanvas" width="64" height="64" hidden></canvas>
 
   <!-- History Modal -->
   <div id="historyModal" class="modal-backdrop" hidden>
@@ -1141,13 +1197,16 @@
       const STORAGE_HISTORY_KEY = 'pulso_history_v1';
       const STORAGE_GAS_URL_KEY = 'pulso_gas_url_v1';
       const RING_CIRCUMFERENCE = 2 * Math.PI * 108; // 678.58
-      const SAMPLE_RATE_HZ = 50; // uniform resampled grid for DSP
-      const WINDOW_MS = 9500;    // raw rolling buffer duration
-      const MIN_SIGNAL_MS = 3400; // minimum finger-on time before estimating BPM
+      const SAMPLE_RATE_HZ = 50;  // uniform resampled grid for DSP
+      const WINDOW_MS = 9500;     // rolling live DSP window
+      const WARMUP_MS = 1800;     // let camera auto-exposure & flash settle before final analysis
+      const MIN_SIGNAL_MS = 3800; // minimum finger-on time before showing first live BPM
 
       const $ = (id) => document.getElementById(id);
 
       const els = {
+        soundToggleBtn: $('soundToggleBtn'),
+        soundIcon: $('soundIcon'),
         ringWrap: $('ringWrap'),
         ringProgress: $('ringProgress'),
         bpmValue: $('bpmValue'),
@@ -1165,6 +1224,9 @@
         resultBpm: $('resultBpm'),
         resultQuality: $('resultQuality'),
         resultNote: $('resultNote'),
+        statBeats: $('statBeats'),
+        statIbi: $('statIbi'),
+        statAgree: $('statAgree'),
         saveResultBtn: $('saveResultBtn'),
         dismissResultBtn: $('dismissResultBtn'),
         syncStatusMsg: $('syncStatusMsg'),
@@ -1197,7 +1259,9 @@
       const state = {
         running: false,
         mode: null, // 'camera' | 'demo'
-        durationSec: 15,
+        durationSec: 30,
+        soundEnabled: false,
+        audioCtx: null,
         stream: null,
         track: null,
         wakeLock: null,
@@ -1206,20 +1270,24 @@
         demoTimerId: null,
         demoStartTime: 0,
         activeChannel: 'r', // 'r' | 'g'
-        clipFrames: 0,
+        lastChannelEvalTs: 0,
+        lastMediaTimeMs: -1,
+        frameTimestamps: [],
+        liveFps: 0,
         fingerOn: false,
         fingerOnFrames: 0,
         fingerOffFrames: 0,
         validAccumMs: 0,
         lastFrameTs: 0,
-        rawSamples: [],      // { t, v }
-        filteredTrace: [],   // { t, v } for display
+        rawSamplesR: [],     // rolling { t, v } for Red
+        rawSamplesG: [],     // rolling { t, v } for Green
+        sessionSamplesR: [], // full steady-phase { t, v } after warm-up
+        sessionSamplesG: [], // full steady-phase { t, v } after warm-up
         bpmHistory: [],      // recent confident BPM readings
-        finalSamples: [],    // BPM readings collected during steady phase
+        finalSamples: [],    // { bpm, quality, channel } collected during steady phase
         currentBpm: null,
         currentQuality: 0,   // 0..100
         lastBeatTs: 0,
-        lastPeakVal: 0,
         beatTimeoutId: null,
         selectedTag: 'Reposo',
         pendingResult: null,
@@ -1231,10 +1299,12 @@
       // SIGNAL PROCESSING (Photoplethysmography DSP)
       // Exported on window.__pulsoDSP for verification/testing
       // ============================================================
-      function resampleUniform(samples, targetHz, maxSpanMs) {
+      function resampleUniform(samples, targetHz, maxSpanMs = Infinity) {
         if (samples.length < 10) return [];
         const tEnd = samples[samples.length - 1].t;
-        const tStart = Math.max(samples[0].t, tEnd - maxSpanMs);
+        const tStart = isFinite(maxSpanMs)
+          ? Math.max(samples[0].t, tEnd - maxSpanMs)
+          : samples[0].t;
         const span = tEnd - tStart;
         if (span < 1200) return [];
 
@@ -1257,53 +1327,97 @@
         return out;
       }
 
+      function makeBiquadLowpass(fc, fs, Q = Math.SQRT1_2) {
+        const w0 = (2 * Math.PI * fc) / fs;
+        const cos = Math.cos(w0);
+        const alpha = Math.sin(w0) / (2 * Q);
+        const a0 = 1 + alpha;
+        return {
+          b0: (1 - cos) / 2 / a0,
+          b1: (1 - cos) / a0,
+          b2: (1 - cos) / 2 / a0,
+          a1: (-2 * cos) / a0,
+          a2: (1 - alpha) / a0,
+        };
+      }
+
+      function makeBiquadHighpass(fc, fs, Q = Math.SQRT1_2) {
+        const w0 = (2 * Math.PI * fc) / fs;
+        const cos = Math.cos(w0);
+        const alpha = Math.sin(w0) / (2 * Q);
+        const a0 = 1 + alpha;
+        return {
+          b0: (1 + cos) / 2 / a0,
+          b1: -(1 + cos) / a0,
+          b2: (1 + cos) / 2 / a0,
+          a1: (-2 * cos) / a0,
+          a2: (1 - alpha) / a0,
+        };
+      }
+
+      function applyBiquad(x, c) {
+        const n = x.length;
+        const y = new Float64Array(n);
+        let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        for (let i = 0; i < n; i++) {
+          const x0 = x[i];
+          const y0 = c.b0 * x0 + c.b1 * x1 + c.b2 * x2 - c.a1 * y1 - c.a2 * y2;
+          y[i] = y0;
+          x2 = x1;
+          x1 = x0;
+          y2 = y1;
+          y1 = y0;
+        }
+        return y;
+      }
+
+      function filtfilt(x, c) {
+        const n = x.length;
+        const pad = Math.min(35, n - 2);
+        if (pad <= 2) return applyBiquad(x, c);
+        const padded = new Float64Array(n + pad * 2);
+        // Odd reflection padding minimizes startup transients at both boundaries
+        for (let i = 0; i < pad; i++) padded[i] = 2 * x[0] - x[pad - i];
+        for (let i = 0; i < n; i++) padded[pad + i] = x[i];
+        for (let i = 0; i < pad; i++) padded[pad + n + i] = 2 * x[n - 1] - x[n - 2 - i];
+
+        const fwd = applyBiquad(padded, c);
+        fwd.reverse();
+        const bwd = applyBiquad(fwd, c);
+        bwd.reverse();
+        return bwd.subarray(pad, pad + n);
+      }
+
       function bandpassFilter(uniform, sampleHz) {
         const n = uniform.length;
         if (n < 30) return new Float64Array(0);
+        let mean = 0;
+        for (let i = 0; i < n; i++) mean += uniform[i];
+        mean /= n;
+        const centered = new Float64Array(n);
+        for (let i = 0; i < n; i++) centered[i] = uniform[i] - mean;
 
-        // Moving average fast low-pass (~140ms) to reduce sensor noise
-        const shortHalf = Math.max(1, Math.round(sampleHz * 0.07));
-        // Moving average slow baseline (~1000ms) to kill drift/breathing
-        const longHalf = Math.max(shortHalf + 4, Math.round(sampleHz * 0.50));
-
-        // Prefix sum for O(n) moving averages
-        const prefix = new Float64Array(n + 1);
-        for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i] + uniform[i];
-
-        const meanInRange = (a, b) => {
-          const lo = Math.max(0, a);
-          const hi = Math.min(n - 1, b);
-          return (prefix[hi + 1] - prefix[lo]) / (hi - lo + 1);
-        };
-
-        const out = new Float64Array(n);
-        for (let i = 0; i < n; i++) {
-          const fast = meanInRange(i - shortHalf, i + shortHalf);
-          const slow = meanInRange(i - longHalf, i + longHalf);
-          out[i] = fast - slow;
-        }
-        return out;
+        // Zero-phase 2nd-order Butterworth bandpass (0.65 - 3.5 Hz => 39 - 210 BPM)
+        const afterHp = filtfilt(centered, makeBiquadHighpass(0.65, sampleHz));
+        return filtfilt(afterHp, makeBiquadLowpass(3.5, sampleHz));
       }
 
-      function estimateBpmFromSamples(samples, opts = {}) {
-        const fs = opts.sampleHz || SAMPLE_RATE_HZ;
-        const maxSpanMs = opts.maxSpanMs || 8200;
-        const uniform = resampleUniform(samples, fs, maxSpanMs);
-        if (uniform.length < fs * 3.0) {
-          return { bpm: null, quality: 0, filtered: new Float64Array(0), rms: 0 };
-        }
+      function median(arr) {
+        if (!arr.length) return null;
+        const s = [...arr].sort((a, b) => a - b);
+        const mid = Math.floor(s.length / 2);
+        return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+      }
 
-        const filtered = bandpassFilter(uniform, fs);
-        // Trim edges affected by moving average padding (0.45s each side)
-        const trim = Math.round(fs * 0.45);
-        const start = trim;
-        const end = filtered.length - Math.round(fs * 0.12);
-        const len = end - start;
-        if (len < fs * 2.2) {
-          return { bpm: null, quality: 0, filtered, rms: 0 };
+      function detectPeaksIbi(filtered, fs) {
+        const trimStart = Math.round(fs * 0.45);
+        const trimEnd = filtered.length - Math.round(fs * 0.25);
+        if (trimEnd - trimStart < fs * 2.5) {
+          return { bpm: null, meanIbi: null, beatCount: 0, cleanCount: 0 };
         }
+        const seg = filtered.subarray(trimStart, trimEnd);
+        const len = seg.length;
 
-        const seg = filtered.subarray(start, end);
         let mean = 0;
         for (let i = 0; i < len; i++) mean += seg[i];
         mean /= len;
@@ -1315,22 +1429,86 @@
         }
         const rms = Math.sqrt(variance / len);
         if (rms < 0.03) {
-          return { bpm: null, quality: 0, filtered, rms };
+          return { bpm: null, meanIbi: null, beatCount: 0, cleanCount: 0 };
         }
 
-        // Normalized autocorrelation over 42..185 BPM
+        const minDist = Math.round(fs * 0.34); // refractory period => <= 176 BPM
+        const thresh = rms * 0.55;
+        const rawPeaks = [];
+
+        for (let i = 2; i < len - 2; i++) {
+          const v = seg[i];
+          if (v > thresh && v >= seg[i - 1] && v > seg[i + 1] && v >= seg[i - 2] && v >= seg[i + 2]) {
+            const ym = seg[i - 1], y0 = seg[i], yp = seg[i + 1];
+            const d = ym - 2 * y0 + yp;
+            const delta = Math.abs(d) > 1e-6 ? Math.max(-0.5, Math.min(0.5, 0.5 * (ym - yp) / d)) : 0;
+            const pos = trimStart + i + delta;
+            if (rawPeaks.length && pos - rawPeaks[rawPeaks.length - 1].pos < minDist) {
+              if (v > rawPeaks[rawPeaks.length - 1].val) {
+                rawPeaks[rawPeaks.length - 1] = { pos, val: v };
+              }
+            } else {
+              rawPeaks.push({ pos, val: v });
+            }
+          }
+        }
+
+        if (rawPeaks.length < 3) {
+          return { bpm: null, meanIbi: null, beatCount: rawPeaks.length, cleanCount: 0 };
+        }
+
+        const ibis = [];
+        for (let i = 1; i < rawPeaks.length; i++) {
+          const ms = ((rawPeaks[i].pos - rawPeaks[i - 1].pos) / fs) * 1000;
+          if (ms >= 320 && ms <= 1550) ibis.push(ms);
+        }
+        if (ibis.length < 2) {
+          return { bpm: null, meanIbi: null, beatCount: rawPeaks.length, cleanCount: 0 };
+        }
+
+        // Robust MAD-style rejection removes missed beats (2x period) & false notches
+        const med = median(ibis);
+        const clean = ibis.filter((ms) => Math.abs(ms - med) <= med * 0.25);
+        if (clean.length < 2) {
+          return { bpm: null, meanIbi: null, beatCount: rawPeaks.length, cleanCount: clean.length };
+        }
+
+        const meanIbi = clean.reduce((a, b) => a + b, 0) / clean.length;
+        return {
+          bpm: 60000 / meanIbi,
+          meanIbi,
+          beatCount: rawPeaks.length,
+          cleanCount: clean.length,
+        };
+      }
+
+      function estimateAutocorr(filtered, fs) {
+        const trim = Math.round(fs * 0.45);
+        const end = filtered.length - Math.round(fs * 0.14);
+        const len = end - trim;
+        if (len < fs * 2.2) return { bpm: null, quality: 0, rms: 0 };
+
+        const seg = filtered.subarray(trim, end);
+        let mean = 0;
+        for (let i = 0; i < len; i++) mean += seg[i];
+        mean /= len;
+
+        let variance = 0;
+        for (let i = 0; i < len; i++) {
+          const d = seg[i] - mean;
+          variance += d * d;
+        }
+        const rms = Math.sqrt(variance / len);
+        if (rms < 0.03) return { bpm: null, quality: 0, rms };
+
         const lagMin = Math.floor((fs * 60) / 185);
         const lagMax = Math.min(Math.floor(len * 0.48), Math.ceil((fs * 60) / 42));
-        if (lagMax <= lagMin + 2) {
-          return { bpm: null, quality: 0, filtered, rms };
-        }
+        if (lagMax <= lagMin + 2) return { bpm: null, quality: 0, rms };
 
         const corrs = new Float64Array(lagMax + 1);
         const overlapLen = len - lagMax;
         for (let lag = lagMin; lag <= lagMax; lag++) {
-          let num = 0;
-          let e0 = 0;
-          let e1 = 0;
+          let num = 0, e0 = 0, e1 = 0;
           for (let i = 0; i < overlapLen; i++) {
             const a = seg[i] - mean;
             const b = seg[i + lag] - mean;
@@ -1342,7 +1520,6 @@
           corrs[lag] = denom > 0 ? num / denom : 0;
         }
 
-        // Find all local maxima above a minimal floor
         const peaks = [];
         let maxPeakVal = 0;
         for (let lag = lagMin + 1; lag < lagMax; lag++) {
@@ -1353,45 +1530,56 @@
           }
         }
 
-        if (peaks.length === 0 || maxPeakVal < 0.28) {
-          return {
-            bpm: null,
-            quality: Math.max(0, Math.round(maxPeakVal * 80)),
-            filtered,
-            rms,
-          };
+        if (!peaks.length || maxPeakVal < 0.28) {
+          return { bpm: null, quality: Math.max(0, Math.round(maxPeakVal * 80)), rms };
         }
 
-        // Pick the FIRST strong local peak (>= 82% of global max)
-        // to avoid locking onto the double-period sub-harmonic (half BPM).
-        let chosen = peaks.find((p) => p.val >= maxPeakVal * 0.82) || peaks[0];
+        // First strong peak guard (>= 82% of global max) avoids double-period half-BPM bug
+        const chosen = peaks.find((p) => p.val >= maxPeakVal * 0.82) || peaks[0];
         const l = chosen.lag;
-        const cMinus = corrs[l - 1];
-        const cZero = corrs[l];
-        const cPlus = corrs[l + 1];
+        const cMinus = corrs[l - 1], cZero = corrs[l], cPlus = corrs[l + 1];
         const denom = cMinus - 2 * cZero + cPlus;
-        const delta = Math.abs(denom) > 1e-6 ? 0.5 * (cMinus - cPlus) / denom : 0;
-        const refinedLag = l + Math.max(-0.5, Math.min(0.5, delta));
+        const delta = Math.abs(denom) > 1e-6 ? Math.max(-0.5, Math.min(0.5, 0.5 * (cMinus - cPlus) / denom)) : 0;
 
-        const bpm = (fs * 60) / refinedLag;
-        // Quality scales smoothly with autocorrelation periodicity
+        const bpm = (fs * 60) / (l + delta);
         const quality = Math.max(0, Math.min(100, Math.round(((maxPeakVal - 0.15) / 0.72) * 100)));
-
-        if (bpm < 40 || bpm > 190) {
-          return { bpm: null, quality: 0, filtered, rms };
-        }
-        return { bpm, quality, filtered, rms };
+        if (bpm < 40 || bpm > 190) return { bpm: null, quality: 0, rms };
+        return { bpm, quality, rms };
       }
 
-      function median(arr) {
-        if (!arr.length) return null;
-        const s = [...arr].sort((a, b) => a - b);
-        const mid = Math.floor(s.length / 2);
-        return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+      function estimateBpmFromSamples(samples, opts = {}) {
+        const fs = opts.sampleHz || SAMPLE_RATE_HZ;
+        const maxSpanMs = opts.maxSpanMs ?? 8500;
+        const uniform = resampleUniform(samples, fs, maxSpanMs);
+        if (uniform.length < fs * 3.0) {
+          return { bpm: null, quality: 0, filtered: new Float64Array(0), rms: 0, ibi: null, acBpm: null };
+        }
+
+        const filtered = bandpassFilter(uniform, fs);
+        const acWindow = filtered.length > fs * 9 ? filtered.subarray(filtered.length - fs * 9) : filtered;
+        const ac = estimateAutocorr(acWindow, fs);
+        const ibi = detectPeaksIbi(filtered, fs);
+
+        let fusedBpm = ac.bpm;
+        if (ac.bpm && ibi.bpm && Math.abs(ac.bpm - ibi.bpm) <= 4.0) {
+          // Cross-validated fusion: slight preference for exact peak-to-peak timing
+          fusedBpm = 0.55 * ibi.bpm + 0.45 * ac.bpm;
+        } else if (!ac.bpm && ibi.bpm && ibi.cleanCount >= 4) {
+          fusedBpm = ibi.bpm;
+        }
+
+        return {
+          bpm: fusedBpm,
+          acBpm: ac.bpm,
+          ibi,
+          quality: ac.quality,
+          filtered,
+          rms: ac.rms,
+        };
       }
 
       // Expose for quick automated sanity checks
-      window.__pulsoDSP = { resampleUniform, bandpassFilter, estimateBpmFromSamples };
+      window.__pulsoDSP = { resampleUniform, bandpassFilter, detectPeaksIbi, estimateAutocorr, estimateBpmFromSamples };
 
       // ============================================================
       // REALISTIC PPG WAVEFORM GENERATOR (DEMO MODE)
@@ -1442,8 +1630,32 @@
         return 'Baja';
       }
 
+      function playBeatTick() {
+        if (!state.soundEnabled) return;
+        try {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return;
+          if (!state.audioCtx) state.audioCtx = new AudioCtx();
+          if (state.audioCtx.state === 'suspended') state.audioCtx.resume();
+          const now = state.audioCtx.currentTime;
+          const osc = state.audioCtx.createOscillator();
+          const gain = state.audioCtx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(840, now);
+          osc.frequency.exponentialRampToValueAtTime(520, now + 0.032);
+          gain.gain.setValueAtTime(0.0001, now);
+          gain.gain.exponentialRampToValueAtTime(0.11, now + 0.005);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+          osc.connect(gain);
+          gain.connect(state.audioCtx.destination);
+          osc.start(now);
+          osc.stop(now + 0.05);
+        } catch (_) {}
+      }
+
       function triggerBeatPulse() {
         els.ringWrap.classList.add('beat');
+        playBeatTick();
         clearTimeout(state.beatTimeoutId);
         state.beatTimeoutId = setTimeout(() => {
           els.ringWrap.classList.remove('beat');
@@ -1537,19 +1749,33 @@
       // FRAME PROCESSING LOOP
       // ============================================================
       function resetMeasurementBuffers() {
-        state.rawSamples = [];
+        state.rawSamplesR = [];
+        state.rawSamplesG = [];
+        state.sessionSamplesR = [];
+        state.sessionSamplesG = [];
         state.bpmHistory = [];
         state.finalSamples = [];
+        state.frameTimestamps = [];
+        state.liveFps = 0;
+        state.lastChannelEvalTs = 0;
+        state.lastMediaTimeMs = -1;
         state.currentBpm = null;
         state.currentQuality = 0;
         state.validAccumMs = 0;
         state.lastBeatTs = 0;
-        state.lastPeakVal = 0;
-        state.clipFrames = 0;
+        state.lastFrameTs = 0;
       }
 
       function processRgbSample(t, r, g, b, forceFinger = false) {
         paintLensColor(r, g, b);
+
+        // Live FPS tracker
+        state.frameTimestamps.push(t);
+        while (state.frameTimestamps.length > 32) state.frameTimestamps.shift();
+        if (state.frameTimestamps.length >= 6) {
+          const span = state.frameTimestamps[state.frameTimestamps.length - 1] - state.frameTimestamps[0];
+          if (span > 0) state.liveFps = Math.round(((state.frameTimestamps.length - 1) * 1000) / span);
+        }
 
         // Finger detection with hysteresis so minor shakes don't flicker
         const looksLikeFinger = forceFinger || (
@@ -1594,44 +1820,63 @@
         const dt = state.lastFrameTs ? Math.min(200, Math.max(0, t - state.lastFrameTs)) : 33;
         state.lastFrameTs = t;
 
-        // Smart channel fallback if flash severely clips the red channel
-        if (!forceFinger && r >= 251 && g > 8 && g < 245) {
-          state.clipFrames++;
-          if (state.clipFrames > 10 && state.activeChannel !== 'g') {
-            state.activeChannel = 'g';
-            state.rawSamples = [];
-          }
-        } else if (r < 244) {
-          state.clipFrames = 0;
-        }
+        // Track both Red & Green simultaneously (inverted so systolic drop points UP)
+        state.rawSamplesR.push({ t, v: -r });
+        state.rawSamplesG.push({ t, v: -g });
 
-        const channelVal = state.activeChannel === 'g' ? g : r;
-        // Invert so systolic light absorption drop appears as an upward pulse peak
-        state.rawSamples.push({ t, v: -channelVal });
-
-        // Prune buffer
+        // Prune rolling live windows
         const cutoff = t - WINDOW_MS;
-        while (state.rawSamples.length && state.rawSamples[0].t < cutoff) {
-          state.rawSamples.shift();
-        }
+        while (state.rawSamplesR.length && state.rawSamplesR[0].t < cutoff) state.rawSamplesR.shift();
+        while (state.rawSamplesG.length && state.rawSamplesG[0].t < cutoff) state.rawSamplesG.shift();
 
         state.validAccumMs += dt;
+
+        // Store full steady session after warm-up (excludes auto-exposure & flash settle transient)
+        if (state.validAccumMs >= WARMUP_MS) {
+          state.sessionSamplesR.push({ t, v: -r });
+          state.sessionSamplesG.push({ t, v: -g });
+        }
+
         const targetMs = state.durationSec * 1000;
         const remainingSec = Math.max(0, Math.ceil((targetMs - state.validAccumMs) / 1000));
         els.timerLabel.textContent = `${remainingSec} s`;
         setProgress(state.validAccumMs / targetMs);
 
-        // Update mode/channel badge
-        els.modeTag.hidden = false;
-        els.modeTag.textContent = state.mode === 'demo' ? 'DEMO' : state.activeChannel.toUpperCase();
+        // Evaluate active channel (auto-picks cleaner R or G with hysteresis)
+        const redSaturated = !forceFinger && r >= 246 && g > 8 && g < 245;
+        let estR = null;
+        let estG = null;
+        if (!forceFinger && state.validAccumMs >= MIN_SIGNAL_MS && t - state.lastChannelEvalTs > 900) {
+          state.lastChannelEvalTs = t;
+          estR = estimateBpmFromSamples(state.rawSamplesR);
+          estG = estimateBpmFromSamples(state.rawSamplesG);
+          if (redSaturated) {
+            state.activeChannel = 'g';
+          } else if (state.activeChannel === 'r' && estG.quality >= estR.quality + 12 && estG.bpm) {
+            state.activeChannel = 'g';
+          } else if (state.activeChannel === 'g' && estR.quality >= estG.quality + 12 && estR.bpm) {
+            state.activeChannel = 'r';
+          }
+        } else if (redSaturated) {
+          state.activeChannel = 'g';
+        }
 
-        // Run DSP
-        const est = estimateBpmFromSamples(state.rawSamples);
+        const est = state.activeChannel === 'g'
+          ? (estG || estimateBpmFromSamples(state.rawSamplesG))
+          : (estR || estimateBpmFromSamples(state.rawSamplesR));
+
+        // Update compact FPS + active channel badge
+        els.modeTag.hidden = false;
+        const fpsLabel = state.liveFps > 0 ? `${state.liveFps} fps` : '';
+        els.modeTag.textContent = state.mode === 'demo'
+          ? `DEMO${fpsLabel ? ' · ' + fpsLabel : ''}`
+          : `${state.activeChannel.toUpperCase()}${fpsLabel ? ' · ' + fpsLabel : ''}`;
+
         drawWaveform(est.filtered);
 
-        // Real-time beat flash trigger from latest filtered slope
-        if (est.filtered.length > 20) {
-          const endIdx = est.filtered.length - 5;
+        // Real-time beat flash trigger (+ optional audio tick) from latest filtered slope
+        if (est.filtered.length > 24) {
+          const endIdx = est.filtered.length - 6;
           const vNow = est.filtered[endIdx];
           const vPrev = est.filtered[endIdx - 2];
           let recentMax = 0.01;
@@ -1649,28 +1894,33 @@
           }
         }
 
-        // Update BPM & quality readout
+        // Update quality meter
         state.currentQuality = est.quality;
         updateQualityUI(est.quality);
 
         if (state.validAccumMs < MIN_SIGNAL_MS || !est.bpm) {
           els.ringWrap.classList.remove('good');
           els.ringWrap.classList.add('calibrating');
-          els.signalLabel.textContent = 'Calibrando…';
-          setStatus('Quedate quieto… estoy tomando ritmo.', 'warn');
+          els.signalLabel.textContent = state.validAccumMs < WARMUP_MS ? 'Ajustando luz…' : 'Calibrando…';
+          setStatus(
+            state.validAccumMs < WARMUP_MS
+              ? 'Ajustando exposición y flash… quedate quieto.'
+              : 'Quedate quieto… estoy tomando ritmo.',
+            'warn'
+          );
           return;
         }
 
-        // Smooth with rolling median so the displayed number is steady
+        // Smooth with rolling median so live BPM doesn't jitter
         if (est.quality >= 32) {
           state.bpmHistory.push(est.bpm);
-          if (state.bpmHistory.length > 9) state.bpmHistory.shift();
+          if (state.bpmHistory.length > 11) state.bpmHistory.shift();
           const med = median(state.bpmHistory);
           if (med) {
             state.currentBpm = Math.round(med);
             els.bpmValue.textContent = String(state.currentBpm);
-            if (est.quality >= 42) {
-              state.finalSamples.push({ bpm: est.bpm, quality: est.quality });
+            if (est.quality >= 42 && state.validAccumMs >= WARMUP_MS + 1200) {
+              state.finalSamples.push({ bpm: est.bpm, quality: est.quality, channel: state.activeChannel });
             }
           }
         }
@@ -1687,7 +1937,6 @@
           setStatus('Relajá la presión del dedo para mejorar la señal.', 'warn');
         }
 
-        // Finish cleanly when timer reaches 100%
         if (state.validAccumMs >= targetMs) {
           finishMeasurement();
         }
@@ -1703,16 +1952,16 @@
         const sw = video.videoWidth;
         const sh = video.videoHeight;
         // Crop central 45% to minimize light leaks from edges
-        const cw = Math.max(10, Math.floor(sw * 0.45));
-        const ch = Math.max(10, Math.floor(sh * 0.45));
+        const cw = Math.max(12, Math.floor(sw * 0.45));
+        const ch = Math.max(12, Math.floor(sh * 0.45));
         const cx = Math.floor((sw - cw) / 2);
         const cy = Math.floor((sh - ch) / 2);
 
-        sampleCtx.drawImage(video, cx, cy, cw, ch, 0, 0, 40, 40);
-        const data = sampleCtx.getImageData(0, 0, 40, 40).data;
+        sampleCtx.drawImage(video, cx, cy, cw, ch, 0, 0, 64, 64);
+        const data = sampleCtx.getImageData(0, 0, 64, 64).data;
 
         let sumR = 0, sumG = 0, sumB = 0;
-        const pixels = 40 * 40;
+        const pixels = 64 * 64;
         for (let i = 0; i < data.length; i += 4) {
           sumR += data[i];
           sumG += data[i + 1];
@@ -1723,19 +1972,30 @@
 
       function scheduleNextCameraFrame() {
         if (!state.running || state.mode !== 'camera') return;
-        const onFrame = (now) => {
+        const onFrame = (now, metadata) => {
           if (!state.running || state.mode !== 'camera') return;
           const rgb = sampleVideoFrame();
           if (rgb) {
-            processRgbSample(now || performance.now(), rgb.r, rgb.g, rgb.b, false);
+            // Prefer camera hardware presentation timestamp (metadata.mediaTime) when monotonic
+            let ts = now || performance.now();
+            if (metadata && typeof metadata.mediaTime === 'number' && isFinite(metadata.mediaTime)) {
+              const mtMs = metadata.mediaTime * 1000;
+              if (mtMs > state.lastMediaTimeMs && (state.lastMediaTimeMs < 0 || mtMs - state.lastMediaTimeMs < 500)) {
+                state.lastMediaTimeMs = mtMs;
+                ts = mtMs;
+              } else {
+                state.lastMediaTimeMs = mtMs;
+              }
+            }
+            processRgbSample(ts, rgb.r, rgb.g, rgb.b, false);
           }
           scheduleNextCameraFrame();
         };
 
         if ('requestVideoFrameCallback' in els.video) {
-          state.vfcId = els.video.requestVideoFrameCallback((now) => onFrame(now));
+          state.vfcId = els.video.requestVideoFrameCallback((now, metadata) => onFrame(now, metadata));
         } else {
-          state.rafId = requestAnimationFrame(onFrame);
+          state.rafId = requestAnimationFrame((now) => onFrame(now, null));
         }
       }
 
@@ -1807,6 +2067,9 @@
             const caps = typeof track.getCapabilities === 'function' ? track.getCapabilities() : {};
             if (caps && Array.isArray(caps.whiteBalanceMode) && caps.whiteBalanceMode.includes('manual')) {
               await track.applyConstraints({ advanced: [{ whiteBalanceMode: 'manual' }] });
+            }
+            if (caps && Array.isArray(caps.focusMode) && caps.focusMode.includes('manual')) {
+              await track.applyConstraints({ advanced: [{ focusMode: 'manual' }] });
             }
           } catch (_) {
             // Optional hint
@@ -1924,11 +2187,46 @@
 
       function finishMeasurement() {
         const modeUsed = state.mode;
-        const bpms = state.finalSamples.map((s) => s.bpm);
+        const durationUsed = state.durationSec;
+
+        // Global full-session analysis (after 1.8s warm-up) for maximum accuracy
+        const fullR = state.sessionSamplesR.length > 60
+          ? estimateBpmFromSamples(state.sessionSamplesR, { maxSpanMs: Infinity })
+          : null;
+        const fullG = (modeUsed !== 'demo' && state.sessionSamplesG.length > 60)
+          ? estimateBpmFromSamples(state.sessionSamplesG, { maxSpanMs: Infinity })
+          : null;
+
+        let chosen = fullR;
+        let winCh = 'R';
+        if (fullG && (!chosen || (fullG.quality > chosen.quality + 6 && fullG.bpm))) {
+          chosen = fullG;
+          winCh = 'G';
+        }
+
+        const acHist = state.finalSamples.map((s) => s.bpm);
+        const acMedian = acHist.length ? median(acHist) : (chosen ? chosen.acBpm : null);
+        const ibi = chosen && chosen.ibi ? chosen.ibi : null;
+        const ibiBpm = ibi && ibi.bpm && ibi.cleanCount >= 4 ? ibi.bpm : null;
+
+        let finalBpmFloat = null;
+        let agreeDiff = null;
+        if (acMedian && ibiBpm) {
+          agreeDiff = Math.abs(acMedian - ibiBpm);
+          if (agreeDiff <= 4.0) {
+            finalBpmFloat = 0.55 * ibiBpm + 0.45 * acMedian;
+          } else {
+            // If they diverge, prefer the higher-periodicity estimate
+            finalBpmFloat = (chosen && chosen.quality >= 60) ? ibiBpm : acMedian;
+          }
+        } else {
+          finalBpmFloat = ibiBpm || acMedian || (chosen ? chosen.bpm : null) || state.currentBpm;
+        }
+
+        const finalBpm = finalBpmFloat ? Math.round(finalBpmFloat) : null;
         const avgQ = state.finalSamples.length
           ? Math.round(state.finalSamples.reduce((a, s) => a + s.quality, 0) / state.finalSamples.length)
-          : state.currentQuality;
-        const finalBpm = bpms.length ? Math.round(median(bpms)) : state.currentBpm;
+          : (chosen ? chosen.quality : state.currentQuality);
 
         stopMeasurement(true);
 
@@ -1943,14 +2241,24 @@
 
         setProgress(1);
         els.bpmValue.textContent = String(finalBpm);
-        setStatus('¡Medición lista! Podés guardarla abajo o volver a medir.', 'ok');
+        setStatus('¡Medición lista! Podés ver la precisión abajo y guardarla.', 'ok');
 
         const qText = qualityLabelText(avgQ);
+        const beatsText = ibi && ibi.beatCount ? String(ibi.beatCount) : '--';
+        const ibiText = ibi && ibi.meanIbi ? `${Math.round(ibi.meanIbi)} ms` : '--';
+        const agreeText = agreeDiff !== null
+          ? `±${agreeDiff.toFixed(1).replace('.', ',')}`
+          : (qText === 'Alta' ? 'Buena' : qText);
+
+        els.statBeats.textContent = beatsText;
+        els.statIbi.textContent = ibiText;
+        els.statAgree.textContent = agreeText;
+
         state.pendingResult = {
           bpm: finalBpm,
           quality: qText,
           qualityScore: avgQ,
-          mode: modeUsed === 'demo' ? 'Demo' : 'Cámara',
+          mode: modeUsed === 'demo' ? 'Demo' : `Cámara (${winCh})`,
           timestamp: new Date().toLocaleString('es-AR'),
           iso: new Date().toISOString(),
         };
@@ -1958,8 +2266,8 @@
         els.resultBpm.textContent = String(finalBpm);
         els.resultQuality.textContent = `· Calidad ${qText.toLowerCase()} (${avgQ}%)`;
         els.resultNote.textContent = modeUsed === 'demo'
-          ? 'Lectura generada en modo demo (no real)'
-          : `Estimada en ${state.durationSec} s con cámara trasera`;
+          ? `Lectura demo en ${durationUsed} s (autocorr + picos)`
+          : `Estimada en ${durationUsed} s · canal ${winCh}`;
         els.saveResultBtn.disabled = false;
         els.saveResultBtn.textContent = 'Guardar lectura';
         els.syncStatusMsg.hidden = true;
@@ -2109,6 +2417,18 @@
       // ============================================================
       // EVENT LISTENERS
       // ============================================================
+      els.soundToggleBtn.addEventListener('click', () => {
+        state.soundEnabled = !state.soundEnabled;
+        els.soundToggleBtn.classList.toggle('sound-on', state.soundEnabled);
+        els.soundToggleBtn.setAttribute('aria-pressed', String(state.soundEnabled));
+        els.soundIcon.innerHTML = state.soundEnabled
+          ? '<path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>'
+          : '<path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M23 9l-6 6M17 9l6 6"/>';
+        if (state.soundEnabled) {
+          playBeatTick();
+        }
+      });
+
       els.startBtn.addEventListener('click', startCamera);
       els.demoBtn.addEventListener('click', startDemo);
       els.saveResultBtn.addEventListener('click', handleSaveResult);
@@ -2124,7 +2444,7 @@
           if (state.running) return;
           document.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
           btn.classList.add('active');
-          state.durationSec = Number(btn.dataset.duration) || 15;
+          state.durationSec = Number(btn.dataset.duration) || 30;
           els.timerLabel.textContent = `${state.durationSec} s`;
         });
       });
