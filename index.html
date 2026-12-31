@@ -1,0 +1,2226 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0C0E12" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="description" content="Medición orientativa del pulso cardíaco usando la cámara y el flash del celular (fotopletismografía). Sin reloj, sin instalar nada." />
+  <title>Pulso — Monitor cardíaco con cámara</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="manifest" href="./manifest.json" />
+  <style>
+    :root {
+      --bg: #0C0E12;
+      --surface: #14181F;
+      --surface-2: #1C222B;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --text: #F2F4F7;
+      --text-muted: #9AA3B2;
+      --text-dim: #697386;
+      --heart: #F24455;
+      --heart-soft: #FF7885;
+      --heart-glow: rgba(242, 68, 85, 0.18);
+      --ok: #2FD18B;
+      --warn: #F5B041;
+      --bad: #EF5350;
+      --radius-lg: 24px;
+      --radius-md: 16px;
+      --radius-sm: 12px;
+      --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, Oxygen, Ubuntu, sans-serif;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: var(--font);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      display: flex;
+      justify-content: center;
+      padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+      background-image: radial-gradient(circle at 50% 18%, rgba(242, 68, 85, 0.07) 0%, rgba(12, 14, 18, 0) 48%);
+      background-repeat: no-repeat;
+    }
+
+    .app {
+      width: 100%;
+      max-width: 440px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 2px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 10px;
+      background: linear-gradient(145deg, #24161A 0%, #171A21 100%);
+      border: 1px solid rgba(242, 68, 85, 0.25);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .brand-mark svg {
+      width: 18px;
+      height: 18px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.15rem;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .icon-btn {
+      position: relative;
+      height: 38px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 0.82rem;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
+    }
+
+    .icon-btn:hover {
+      background: var(--surface-2);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    .icon-btn:active {
+      transform: scale(0.97);
+    }
+
+    .icon-btn svg {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+    }
+
+    .count-dot {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--heart);
+      color: #FFF;
+      font-size: 0.7rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .count-dot[hidden] {
+      display: none;
+    }
+
+    /* Main gauge */
+    .gauge-section {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      padding: 8px 0 2px;
+      gap: 14px;
+    }
+
+    .ring-wrap {
+      position: relative;
+      width: 248px;
+      height: 248px;
+      display: grid;
+      place-items: center;
+    }
+
+    .ring-ambient {
+      position: absolute;
+      inset: 22px;
+      border-radius: 50%;
+      background: radial-gradient(circle, var(--heart-glow) 0%, rgba(242, 68, 85, 0) 70%);
+      opacity: 0;
+      transform: scale(0.92);
+      transition: opacity 280ms ease, transform 220ms ease;
+      pointer-events: none;
+    }
+
+    .ring-wrap.active .ring-ambient {
+      opacity: 0.85;
+      transform: scale(1);
+    }
+
+    .ring-wrap.beat .ring-ambient {
+      opacity: 1;
+      transform: scale(1.12);
+      transition: opacity 70ms ease, transform 90ms ease;
+    }
+
+    .ring-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      transform: rotate(-90deg);
+    }
+
+    .ring-track {
+      fill: none;
+      stroke: rgba(255, 255, 255, 0.07);
+      stroke-width: 10;
+    }
+
+    .ring-progress {
+      fill: none;
+      stroke: var(--heart);
+      stroke-width: 10;
+      stroke-linecap: round;
+      transition: stroke-dashoffset 180ms linear, stroke 250ms ease;
+    }
+
+    .ring-wrap.good .ring-progress {
+      stroke: var(--ok);
+    }
+
+    .ring-wrap.calibrating .ring-progress {
+      stroke: var(--warn);
+    }
+
+    .ring-inner {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+    }
+
+    .heart-icon {
+      width: 28px;
+      height: 28px;
+      color: var(--heart);
+      margin-bottom: 2px;
+      transition: transform 140ms cubic-bezier(0.2, 0.9, 0.3, 1.3), opacity 200ms ease;
+      opacity: 0.7;
+    }
+
+    .ring-wrap.active .heart-icon {
+      opacity: 1;
+    }
+
+    .ring-wrap.beat .heart-icon {
+      transform: scale(1.28);
+      transition: transform 70ms ease-out;
+    }
+
+    .bpm-value {
+      font-size: 4.5rem;
+      line-height: 0.98;
+      font-weight: 700;
+      letter-spacing: -0.04em;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+
+    .bpm-unit {
+      font-size: 0.8rem;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .timer-label {
+      margin-top: 8px;
+      font-size: 0.85rem;
+      font-weight: 500;
+      color: var(--text-dim);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .status-text {
+      margin: 0;
+      max-width: 340px;
+      min-height: 2.6em;
+      font-size: 0.95rem;
+      line-height: 1.42;
+      color: var(--text-muted);
+    }
+
+    .status-text.ok {
+      color: #8CF0C3;
+    }
+
+    .status-text.warn {
+      color: #FAD38D;
+    }
+
+    .status-text.error {
+      color: #FFA3A3;
+    }
+
+    .notice-banner {
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: var(--radius-sm);
+      background: rgba(245, 176, 65, 0.1);
+      border: 1px solid rgba(245, 176, 65, 0.24);
+      color: #FBD999;
+      font-size: 0.82rem;
+      line-height: 1.42;
+      text-align: left;
+    }
+
+    .notice-banner[hidden] {
+      display: none;
+    }
+
+    /* Waveform card */
+    .wave-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 14px 14px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .wave-canvas-wrap {
+      position: relative;
+      width: 100%;
+      height: 112px;
+      border-radius: 12px;
+      background: #0F1319;
+      overflow: hidden;
+    }
+
+    #waveCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .wave-idle-hint {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.82rem;
+      color: var(--text-dim);
+      pointer-events: none;
+      transition: opacity 200ms ease;
+    }
+
+    .wave-idle-hint.hidden {
+      opacity: 0;
+    }
+
+    .signal-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .lens-info {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .lens-preview {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: #1B2029;
+      border: 1.5px solid rgba(255, 255, 255, 0.14);
+      overflow: hidden;
+      flex-shrink: 0;
+      position: relative;
+      transition: border-color 200ms ease, background-color 120ms linear;
+    }
+
+    .lens-preview.finger {
+      border-color: var(--ok);
+    }
+
+    .lens-preview canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .signal-label {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .signal-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .quality-bar {
+      width: 58px;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+
+    .quality-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: inherit;
+      background: var(--warn);
+      transition: width 220ms ease, background-color 220ms ease;
+    }
+
+    .mode-tag {
+      font-size: 0.7rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.07);
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .mode-tag[hidden] {
+      display: none;
+    }
+
+    /* Result card (shown after completion) */
+    .result-card {
+      background: var(--surface);
+      border: 1px solid rgba(47, 209, 139, 0.28);
+      border-radius: var(--radius-lg);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      animation: fadeSlideIn 220ms ease;
+    }
+
+    .result-card[hidden] {
+      display: none;
+    }
+
+    @keyframes fadeSlideIn {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .result-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .result-title {
+      font-size: 0.85rem;
+      color: var(--text-muted);
+    }
+
+    .result-bpm {
+      font-size: 1.5rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+
+    .result-bpm span {
+      font-size: 0.82rem;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-left: 3px;
+    }
+
+    .tag-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .tag-chip {
+      padding: 6px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 0.8rem;
+      cursor: pointer;
+      transition: all 140ms ease;
+    }
+
+    .tag-chip.selected {
+      background: rgba(242, 68, 85, 0.16);
+      border-color: rgba(242, 68, 85, 0.5);
+      color: #FFD1D6;
+    }
+
+    .result-actions {
+      display: flex;
+      gap: 8px;
+    }
+
+    .btn-save {
+      flex: 1;
+      height: 42px;
+      border-radius: 12px;
+      border: none;
+      background: var(--ok);
+      color: #071911;
+      font: inherit;
+      font-size: 0.9rem;
+      font-weight: 650;
+      cursor: pointer;
+      transition: filter 140ms ease, transform 100ms ease;
+    }
+
+    .btn-save:hover {
+      filter: brightness(1.06);
+    }
+
+    .btn-save:active {
+      transform: scale(0.98);
+    }
+
+    .btn-save:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+
+    .btn-ghost {
+      height: 42px;
+      padding: 0 14px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 0.86rem;
+      cursor: pointer;
+    }
+
+    .btn-ghost:hover {
+      color: var(--text);
+      background: var(--surface-2);
+    }
+
+    .sync-msg {
+      margin: 0;
+      font-size: 0.78rem;
+      color: var(--text-muted);
+    }
+
+    .sync-msg[hidden] {
+      display: none;
+    }
+
+    /* Controls */
+    .controls {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .duration-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 4px;
+      font-size: 0.82rem;
+      color: var(--text-muted);
+    }
+
+    .segmented {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      gap: 2px;
+    }
+
+    .seg-btn {
+      padding: 5px 12px;
+      border: none;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 0.8rem;
+      font-weight: 500;
+      cursor: pointer;
+      font-variant-numeric: tabular-nums;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .seg-btn.active {
+      background: var(--surface-2);
+      color: var(--text);
+    }
+
+    .btn-primary {
+      width: 100%;
+      height: 54px;
+      border-radius: 16px;
+      border: none;
+      background: var(--heart);
+      color: #FFFFFF;
+      font: inherit;
+      font-size: 1rem;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: filter 150ms ease, transform 110ms ease, background 180ms ease;
+    }
+
+    .btn-primary:hover {
+      filter: brightness(1.07);
+    }
+
+    .btn-primary:active {
+      transform: scale(0.985);
+    }
+
+    .btn-primary.stop {
+      background: var(--surface-2);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+    }
+
+    .btn-demo {
+      width: 100%;
+      height: 38px;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 0.84rem;
+      cursor: pointer;
+      border-radius: 10px;
+      transition: color 140ms ease, background 140ms ease;
+    }
+
+    .btn-demo:hover {
+      color: var(--text);
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    /* Tips collapsible */
+    details.tips {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+    }
+
+    details.tips summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--text);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    details.tips summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.tips summary::after {
+      content: "+";
+      font-size: 1.1rem;
+      color: var(--text-dim);
+      font-weight: 400;
+    }
+
+    details.tips[open] summary::after {
+      content: "−";
+    }
+
+    .tips-list {
+      margin: 10px 0 0;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      line-height: 1.45;
+    }
+
+    .disclaimer {
+      margin: 2px 0 0;
+      text-align: center;
+      font-size: 0.74rem;
+      line-height: 1.45;
+      color: var(--text-dim);
+      padding: 0 8px;
+    }
+
+    /* Hidden camera elements */
+    .sr-video {
+      position: fixed;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+      left: -100px;
+      top: -100px;
+    }
+
+    /* Modal / Bottom Sheet */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 7, 10, 0.72);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 16px;
+      z-index: 50;
+    }
+
+    .modal-backdrop[hidden] {
+      display: none;
+    }
+
+    @media (min-width: 540px) {
+      .modal-backdrop {
+        align-items: center;
+      }
+    }
+
+    .modal-sheet {
+      width: 100%;
+      max-width: 440px;
+      max-height: 85vh;
+      overflow-y: auto;
+      background: #14181F;
+      border: 1px solid var(--border-strong);
+      border-radius: 24px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }
+
+    .modal-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .modal-header h2 {
+      margin: 0;
+      font-size: 1.05rem;
+      font-weight: 650;
+    }
+
+    .close-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-muted);
+      font-size: 1.1rem;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .close-btn:hover {
+      color: var(--text);
+    }
+
+    .history-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .history-empty {
+      text-align: center;
+      padding: 26px 12px;
+      color: var(--text-dim);
+      font-size: 0.88rem;
+    }
+
+    .history-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 14px;
+      background: #0F1319;
+      border: 1px solid var(--border);
+    }
+
+    .history-bpm {
+      font-size: 1.25rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+
+    .history-bpm small {
+      font-size: 0.72rem;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-left: 2px;
+    }
+
+    .history-meta {
+      text-align: right;
+      font-size: 0.78rem;
+      color: var(--text-muted);
+      line-height: 1.4;
+    }
+
+    .history-badge {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      font-size: 0.72rem;
+      margin-left: 4px;
+    }
+
+    .sheet-footer {
+      display: flex;
+      gap: 8px;
+      padding-top: 4px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+    }
+
+    .field input {
+      width: 100%;
+      height: 42px;
+      padding: 0 12px;
+      border-radius: 12px;
+      border: 1px solid var(--border-strong);
+      background: #0F1319;
+      color: var(--text);
+      font: inherit;
+      font-size: 0.86rem;
+    }
+
+    .field input:focus {
+      outline: none;
+      border-color: var(--heart);
+    }
+
+    .code-box {
+      background: #0B0D11;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.72rem;
+      line-height: 1.45;
+      color: #C9D1D9;
+      overflow-x: auto;
+      white-space: pre;
+      margin: 0;
+    }
+
+    .small-btn {
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-2);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.8rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .small-btn:hover {
+      background: #252D3A;
+    }
+
+    .small-btn.danger {
+      color: #FF9494;
+      border-color: rgba(239, 83, 80, 0.3);
+      background: rgba(239, 83, 80, 0.08);
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none">
+            <path d="M12 20s-7.5-4.5-9.2-9C1.6 7.8 3.6 4.5 7 4.5c2 0 3.7 1.1 5 2.7 1.3-1.6 3-2.7 5-2.7 3.4 0 5.4 3.3 4.2 6.5C19.5 15.5 12 20 12 20z" stroke="#F24455" stroke-width="1.9" fill="#32191F"/>
+            <path d="M5.5 12h3l1.3-2.8 1.9 5.4 1.5-3.4 1 .8h4.3" stroke="#FF8590" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <h1>Pulso</h1>
+      </div>
+
+      <div class="header-actions">
+        <button id="openHistoryBtn" class="icon-btn" type="button" aria-label="Ver historial de mediciones">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 7v5l3 2"/>
+          </svg>
+          <span>Historial</span>
+          <span id="historyBadge" class="count-dot" hidden>0</span>
+        </button>
+        <button id="openSettingsBtn" class="icon-btn" type="button" aria-label="Conectar con Google Sheets">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="4" y="3" width="16" height="18" rx="2"/>
+            <path d="M8 9h8M8 13h8M8 17h5"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <section class="gauge-section" aria-label="Lectura de pulso">
+      <div id="ringWrap" class="ring-wrap">
+        <div class="ring-ambient" aria-hidden="true"></div>
+        <svg class="ring-svg" viewBox="0 0 248 248" aria-hidden="true">
+          <circle class="ring-track" cx="124" cy="124" r="108" />
+          <circle id="ringProgress" class="ring-progress" cx="124" cy="124" r="108"
+                  stroke-dasharray="678.58" stroke-dashoffset="678.58" />
+        </svg>
+        <div class="ring-inner">
+          <svg class="heart-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/>
+          </svg>
+          <div id="bpmValue" class="bpm-value">--</div>
+          <div class="bpm-unit">LPM</div>
+          <div id="timerLabel" class="timer-label">15 s</div>
+        </div>
+      </div>
+
+      <p id="statusText" class="status-text">
+        Tocá <strong>Medir pulso</strong> y apoyá suavemente la yema del dedo sobre la cámara trasera y el flash.
+      </p>
+
+      <div id="torchNotice" class="notice-banner" hidden>
+        Tu navegador no deja prender el flash automáticamente (pasa seguido en iPhone/Safari). Podés medir igual acercando la mano a una lámpara o ventana con buena luz, o probarlo en Chrome para Android.
+      </div>
+    </section>
+
+    <section class="wave-card" aria-label="Onda de pulso en tiempo real">
+      <div class="wave-canvas-wrap">
+        <canvas id="waveCanvas"></canvas>
+        <div id="waveIdleHint" class="wave-idle-hint">Onda óptica (PPG) en vivo</div>
+      </div>
+
+      <div class="signal-strip">
+        <div class="lens-info">
+          <div id="lensPreview" class="lens-preview" title="Color captado por la cámara">
+            <canvas id="lensCanvas" width="24" height="24"></canvas>
+          </div>
+          <span id="signalLabel" class="signal-label">En espera</span>
+        </div>
+
+        <div class="signal-right">
+          <div class="quality-bar" aria-label="Calidad de señal">
+            <div id="qualityFill" class="quality-fill"></div>
+          </div>
+          <span id="modeTag" class="mode-tag" hidden>--</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="resultCard" class="result-card" hidden aria-label="Resultado de la medición">
+      <div class="result-top">
+        <div>
+          <div class="result-title">Lectura final <span id="resultQuality"></span></div>
+          <div id="resultNote" style="font-size:0.78rem; color:var(--text-dim); margin-top:2px;"></div>
+        </div>
+        <div class="result-bpm"><span id="resultBpm" style="font-size:1.5rem; font-weight:700; color:var(--text); margin:0;">--</span><span>LPM</span></div>
+      </div>
+
+      <div class="tag-row" role="group" aria-label="Momento de la medición">
+        <button class="tag-chip selected" type="button" data-tag="Reposo">Reposo</button>
+        <button class="tag-chip" type="button" data-tag="Caminando">Caminando</button>
+        <button class="tag-chip" type="button" data-tag="Post-entreno">Post-entreno</button>
+        <button class="tag-chip" type="button" data-tag="Otro">Otro</button>
+      </div>
+
+      <div class="result-actions">
+        <button id="saveResultBtn" class="btn-save" type="button">Guardar lectura</button>
+        <button id="dismissResultBtn" class="btn-ghost" type="button">Descartar</button>
+      </div>
+      <p id="syncStatusMsg" class="sync-msg" hidden></p>
+    </section>
+
+    <section class="controls">
+      <div class="duration-row">
+        <span>Duración de medición</span>
+        <div class="segmented" role="group" aria-label="Duración">
+          <button type="button" class="seg-btn active" data-duration="15">15 s</button>
+          <button type="button" class="seg-btn" data-duration="30">30 s</button>
+        </div>
+      </div>
+
+      <button id="startBtn" class="btn-primary" type="button">
+        <span>Medir pulso</span>
+      </button>
+
+      <button id="demoBtn" class="btn-demo" type="button">
+        Probar con señal demo (sin cámara)
+      </button>
+    </section>
+
+    <details class="tips">
+      <summary>Cómo lograr una buena lectura</summary>
+      <ul class="tips-list">
+        <li>Apoyá la yema del índice cubriendo la <strong>lente principal y el flash</strong> al mismo tiempo.</li>
+        <li><strong>No aprietes fuerte</strong>: si hacés mucha presión cortás la circulación de la punta del dedo y la onda se aplana.</li>
+        <li>Mantené la mano apoyada sobre una mesa y respirá tranquilo durante los segundos de medición.</li>
+        <li>Requiere <strong>HTTPS</strong> (en Netlify funciona directo; no funciona dentro del iframe de Google Apps Script).</li>
+      </ul>
+    </details>
+
+    <p class="disclaimer">
+      Estimación experimental basada en los cambios de luz en la piel (PPG). No es un dispositivo médico ni sirve para diagnóstico.
+    </p>
+  </main>
+
+  <!-- Hidden video & offscreen sampling canvas -->
+  <video id="cameraVideo" class="sr-video" playsinline muted autoplay></video>
+  <canvas id="sampleCanvas" width="40" height="40" hidden></canvas>
+
+  <!-- History Modal -->
+  <div id="historyModal" class="modal-backdrop" hidden>
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
+      <div class="modal-header">
+        <h2 id="historyTitle">Historial guardado</h2>
+        <button id="closeHistoryBtn" class="close-btn" type="button" aria-label="Cerrar">&times;</button>
+      </div>
+      <div id="historyList" class="history-list"></div>
+      <div class="sheet-footer">
+        <button id="exportCsvBtn" class="small-btn" type="button" style="flex:1;">Exportar CSV</button>
+        <button id="clearHistoryBtn" class="small-btn danger" type="button">Borrar todo</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Google Apps Script Sync Modal -->
+  <div id="settingsModal" class="modal-backdrop" hidden>
+    <div class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="modal-header">
+        <h2 id="settingsTitle">Conectar con Google Sheets (opcional)</h2>
+        <button id="closeSettingsBtn" class="close-btn" type="button" aria-label="Cerrar">&times;</button>
+      </div>
+
+      <p style="margin:0; font-size:0.82rem; line-height:1.45; color:var(--text-muted);">
+        La app corre en <strong>Netlify</strong> (para poder usar la cámara y el flash), pero si querés guardar cada lectura en una planilla, pegá acá la URL de tu Web App de Google Apps Script:
+      </p>
+
+      <label class="field">
+        <span>URL de Web App (Apps Script)</span>
+        <input id="gasUrlInput" type="url" placeholder="https://script.google.com/macros/s/.../exec" />
+      </label>
+
+      <div style="display:flex; gap:8px;">
+        <button id="saveGasBtn" class="small-btn" type="button" style="flex:1; background:var(--heart); border-color:transparent; color:#fff;">Guardar URL</button>
+        <button id="testGasBtn" class="small-btn" type="button">Probar envío</button>
+      </div>
+      <p id="gasFeedback" class="sync-msg" hidden></p>
+
+      <div style="border-top:1px solid var(--border); padding-top:12px; display:flex; flex-direction:column; gap:8px;">
+        <div style="display:flex; align-items:center; justify-content:space-between;">
+          <span style="font-size:0.8rem; font-weight:600; color:var(--text);">Código para Apps Script (doPost)</span>
+          <button id="copyGasCodeBtn" class="small-btn" type="button" style="height:28px; font-size:0.74rem; padding:0 10px;">Copiar</button>
+        </div>
+        <pre id="gasCodeBox" class="code-box">function doPost(e) {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(['Fecha', 'LPM', 'Calidad', 'Momento', 'Modo']);
+  }
+  const data = JSON.parse(e.postData.contents);
+  sheet.appendRow([
+    data.timestamp,
+    data.bpm,
+    data.quality,
+    data.tag,
+    data.mode
+  ]);
+  return ContentService
+    .createTextOutput(JSON.stringify({ ok: true }))
+    .setMimeType(ContentService.MimeType.JSON);
+}</pre>
+        <span style="font-size:0.75rem; color:var(--text-dim); line-height:1.4;">
+          En tu planilla → <em>Extensiones → Apps Script</em> → pegá el código → <em>Implementar → Nueva implementación → Aplicación web</em> (Acceso: Cualquier usuario).
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // ============================================================
+      // CONSTANTS & STATE
+      // ============================================================
+      const STORAGE_HISTORY_KEY = 'pulso_history_v1';
+      const STORAGE_GAS_URL_KEY = 'pulso_gas_url_v1';
+      const RING_CIRCUMFERENCE = 2 * Math.PI * 108; // 678.58
+      const SAMPLE_RATE_HZ = 50; // uniform resampled grid for DSP
+      const WINDOW_MS = 9500;    // raw rolling buffer duration
+      const MIN_SIGNAL_MS = 3400; // minimum finger-on time before estimating BPM
+
+      const $ = (id) => document.getElementById(id);
+
+      const els = {
+        ringWrap: $('ringWrap'),
+        ringProgress: $('ringProgress'),
+        bpmValue: $('bpmValue'),
+        timerLabel: $('timerLabel'),
+        statusText: $('statusText'),
+        torchNotice: $('torchNotice'),
+        waveCanvas: $('waveCanvas'),
+        waveIdleHint: $('waveIdleHint'),
+        lensPreview: $('lensPreview'),
+        lensCanvas: $('lensCanvas'),
+        signalLabel: $('signalLabel'),
+        qualityFill: $('qualityFill'),
+        modeTag: $('modeTag'),
+        resultCard: $('resultCard'),
+        resultBpm: $('resultBpm'),
+        resultQuality: $('resultQuality'),
+        resultNote: $('resultNote'),
+        saveResultBtn: $('saveResultBtn'),
+        dismissResultBtn: $('dismissResultBtn'),
+        syncStatusMsg: $('syncStatusMsg'),
+        startBtn: $('startBtn'),
+        demoBtn: $('demoBtn'),
+        video: $('cameraVideo'),
+        sampleCanvas: $('sampleCanvas'),
+        openHistoryBtn: $('openHistoryBtn'),
+        historyBadge: $('historyBadge'),
+        historyModal: $('historyModal'),
+        closeHistoryBtn: $('closeHistoryBtn'),
+        historyList: $('historyList'),
+        exportCsvBtn: $('exportCsvBtn'),
+        clearHistoryBtn: $('clearHistoryBtn'),
+        openSettingsBtn: $('openSettingsBtn'),
+        settingsModal: $('settingsModal'),
+        closeSettingsBtn: $('closeSettingsBtn'),
+        gasUrlInput: $('gasUrlInput'),
+        saveGasBtn: $('saveGasBtn'),
+        testGasBtn: $('testGasBtn'),
+        gasFeedback: $('gasFeedback'),
+        copyGasCodeBtn: $('copyGasCodeBtn'),
+        gasCodeBox: $('gasCodeBox'),
+      };
+
+      const sampleCtx = els.sampleCanvas.getContext('2d', { willReadFrequently: true });
+      const lensCtx = els.lensCanvas.getContext('2d');
+      const waveCtx = els.waveCanvas.getContext('2d');
+
+      const state = {
+        running: false,
+        mode: null, // 'camera' | 'demo'
+        durationSec: 15,
+        stream: null,
+        track: null,
+        wakeLock: null,
+        rafId: null,
+        vfcId: null,
+        demoTimerId: null,
+        demoStartTime: 0,
+        activeChannel: 'r', // 'r' | 'g'
+        clipFrames: 0,
+        fingerOn: false,
+        fingerOnFrames: 0,
+        fingerOffFrames: 0,
+        validAccumMs: 0,
+        lastFrameTs: 0,
+        rawSamples: [],      // { t, v }
+        filteredTrace: [],   // { t, v } for display
+        bpmHistory: [],      // recent confident BPM readings
+        finalSamples: [],    // BPM readings collected during steady phase
+        currentBpm: null,
+        currentQuality: 0,   // 0..100
+        lastBeatTs: 0,
+        lastPeakVal: 0,
+        beatTimeoutId: null,
+        selectedTag: 'Reposo',
+        pendingResult: null,
+        torchActive: false,
+        demoBaseBpm: 72,
+      };
+
+      // ============================================================
+      // SIGNAL PROCESSING (Photoplethysmography DSP)
+      // Exported on window.__pulsoDSP for verification/testing
+      // ============================================================
+      function resampleUniform(samples, targetHz, maxSpanMs) {
+        if (samples.length < 10) return [];
+        const tEnd = samples[samples.length - 1].t;
+        const tStart = Math.max(samples[0].t, tEnd - maxSpanMs);
+        const span = tEnd - tStart;
+        if (span < 1200) return [];
+
+        const dt = 1000 / targetHz;
+        const count = Math.floor(span / dt);
+        if (count < 20) return [];
+
+        const out = new Float64Array(count);
+        let j = 0;
+        for (let i = 0; i < count; i++) {
+          const t = tStart + i * dt;
+          while (j < samples.length - 2 && samples[j + 1].t < t) {
+            j++;
+          }
+          const s0 = samples[j];
+          const s1 = samples[j + 1];
+          const frac = s1.t === s0.t ? 0 : (t - s0.t) / (s1.t - s0.t);
+          out[i] = s0.v + (s1.v - s0.v) * Math.max(0, Math.min(1, frac));
+        }
+        return out;
+      }
+
+      function bandpassFilter(uniform, sampleHz) {
+        const n = uniform.length;
+        if (n < 30) return new Float64Array(0);
+
+        // Moving average fast low-pass (~140ms) to reduce sensor noise
+        const shortHalf = Math.max(1, Math.round(sampleHz * 0.07));
+        // Moving average slow baseline (~1000ms) to kill drift/breathing
+        const longHalf = Math.max(shortHalf + 4, Math.round(sampleHz * 0.50));
+
+        // Prefix sum for O(n) moving averages
+        const prefix = new Float64Array(n + 1);
+        for (let i = 0; i < n; i++) prefix[i + 1] = prefix[i] + uniform[i];
+
+        const meanInRange = (a, b) => {
+          const lo = Math.max(0, a);
+          const hi = Math.min(n - 1, b);
+          return (prefix[hi + 1] - prefix[lo]) / (hi - lo + 1);
+        };
+
+        const out = new Float64Array(n);
+        for (let i = 0; i < n; i++) {
+          const fast = meanInRange(i - shortHalf, i + shortHalf);
+          const slow = meanInRange(i - longHalf, i + longHalf);
+          out[i] = fast - slow;
+        }
+        return out;
+      }
+
+      function estimateBpmFromSamples(samples, opts = {}) {
+        const fs = opts.sampleHz || SAMPLE_RATE_HZ;
+        const maxSpanMs = opts.maxSpanMs || 8200;
+        const uniform = resampleUniform(samples, fs, maxSpanMs);
+        if (uniform.length < fs * 3.0) {
+          return { bpm: null, quality: 0, filtered: new Float64Array(0), rms: 0 };
+        }
+
+        const filtered = bandpassFilter(uniform, fs);
+        // Trim edges affected by moving average padding (0.45s each side)
+        const trim = Math.round(fs * 0.45);
+        const start = trim;
+        const end = filtered.length - Math.round(fs * 0.12);
+        const len = end - start;
+        if (len < fs * 2.2) {
+          return { bpm: null, quality: 0, filtered, rms: 0 };
+        }
+
+        const seg = filtered.subarray(start, end);
+        let mean = 0;
+        for (let i = 0; i < len; i++) mean += seg[i];
+        mean /= len;
+
+        let variance = 0;
+        for (let i = 0; i < len; i++) {
+          const d = seg[i] - mean;
+          variance += d * d;
+        }
+        const rms = Math.sqrt(variance / len);
+        if (rms < 0.03) {
+          return { bpm: null, quality: 0, filtered, rms };
+        }
+
+        // Normalized autocorrelation over 42..185 BPM
+        const lagMin = Math.floor((fs * 60) / 185);
+        const lagMax = Math.min(Math.floor(len * 0.48), Math.ceil((fs * 60) / 42));
+        if (lagMax <= lagMin + 2) {
+          return { bpm: null, quality: 0, filtered, rms };
+        }
+
+        const corrs = new Float64Array(lagMax + 1);
+        const overlapLen = len - lagMax;
+        for (let lag = lagMin; lag <= lagMax; lag++) {
+          let num = 0;
+          let e0 = 0;
+          let e1 = 0;
+          for (let i = 0; i < overlapLen; i++) {
+            const a = seg[i] - mean;
+            const b = seg[i + lag] - mean;
+            num += a * b;
+            e0 += a * a;
+            e1 += b * b;
+          }
+          const denom = Math.sqrt(e0 * e1);
+          corrs[lag] = denom > 0 ? num / denom : 0;
+        }
+
+        // Find all local maxima above a minimal floor
+        const peaks = [];
+        let maxPeakVal = 0;
+        for (let lag = lagMin + 1; lag < lagMax; lag++) {
+          const c = corrs[lag];
+          if (c > corrs[lag - 1] && c >= corrs[lag + 1] && c > 0.22) {
+            peaks.push({ lag, val: c });
+            if (c > maxPeakVal) maxPeakVal = c;
+          }
+        }
+
+        if (peaks.length === 0 || maxPeakVal < 0.28) {
+          return {
+            bpm: null,
+            quality: Math.max(0, Math.round(maxPeakVal * 80)),
+            filtered,
+            rms,
+          };
+        }
+
+        // Pick the FIRST strong local peak (>= 82% of global max)
+        // to avoid locking onto the double-period sub-harmonic (half BPM).
+        let chosen = peaks.find((p) => p.val >= maxPeakVal * 0.82) || peaks[0];
+        const l = chosen.lag;
+        const cMinus = corrs[l - 1];
+        const cZero = corrs[l];
+        const cPlus = corrs[l + 1];
+        const denom = cMinus - 2 * cZero + cPlus;
+        const delta = Math.abs(denom) > 1e-6 ? 0.5 * (cMinus - cPlus) / denom : 0;
+        const refinedLag = l + Math.max(-0.5, Math.min(0.5, delta));
+
+        const bpm = (fs * 60) / refinedLag;
+        // Quality scales smoothly with autocorrelation periodicity
+        const quality = Math.max(0, Math.min(100, Math.round(((maxPeakVal - 0.15) / 0.72) * 100)));
+
+        if (bpm < 40 || bpm > 190) {
+          return { bpm: null, quality: 0, filtered, rms };
+        }
+        return { bpm, quality, filtered, rms };
+      }
+
+      function median(arr) {
+        if (!arr.length) return null;
+        const s = [...arr].sort((a, b) => a - b);
+        const mid = Math.floor(s.length / 2);
+        return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+      }
+
+      // Expose for quick automated sanity checks
+      window.__pulsoDSP = { resampleUniform, bandpassFilter, estimateBpmFromSamples };
+
+      // ============================================================
+      // REALISTIC PPG WAVEFORM GENERATOR (DEMO MODE)
+      // Feeds directly into the exact same DSP pipeline as the camera
+      // ============================================================
+      function generateDemoRedValue(elapsedSec) {
+        // Gentle respiratory heart rate variability around ~72 BPM
+        const instBpm = state.demoBaseBpm + 2.8 * Math.sin(elapsedSec * 0.42);
+        const phase = (elapsedSec * (instBpm / 60)) % 1;
+
+        // Systolic drop (inverted PPG so inverted signal peaks up) + dicrotic notch
+        const systolic = Math.exp(-Math.pow((phase - 0.19) / 0.068, 2));
+        const dicrotic = 0.36 * Math.exp(-Math.pow((phase - 0.40) / 0.09, 2));
+        const breathing = 0.9 * Math.sin(elapsedSec * 1.45);
+        const noise = (Math.random() - 0.5) * 0.35;
+
+        // Typical red channel brightness under LED flash
+        return 196 - 4.2 * (systolic + dicrotic) + breathing + noise;
+      }
+
+      // ============================================================
+      // UI HELPERS
+      // ============================================================
+      function setStatus(html, tone = '') {
+        els.statusText.innerHTML = html;
+        els.statusText.className = 'status-text' + (tone ? ` ${tone}` : '');
+      }
+
+      function setProgress(ratio) {
+        const clamped = Math.max(0, Math.min(1, ratio));
+        els.ringProgress.style.strokeDashoffset = (RING_CIRCUMFERENCE * (1 - clamped)).toFixed(2);
+      }
+
+      function updateQualityUI(quality) {
+        els.qualityFill.style.width = `${quality}%`;
+        if (quality >= 65) {
+          els.qualityFill.style.backgroundColor = 'var(--ok)';
+        } else if (quality >= 35) {
+          els.qualityFill.style.backgroundColor = 'var(--warn)';
+        } else {
+          els.qualityFill.style.backgroundColor = 'var(--bad)';
+        }
+      }
+
+      function qualityLabelText(q) {
+        if (q >= 70) return 'Alta';
+        if (q >= 45) return 'Media';
+        return 'Baja';
+      }
+
+      function triggerBeatPulse() {
+        els.ringWrap.classList.add('beat');
+        clearTimeout(state.beatTimeoutId);
+        state.beatTimeoutId = setTimeout(() => {
+          els.ringWrap.classList.remove('beat');
+        }, 125);
+      }
+
+      function paintLensColor(r, g, b) {
+        lensCtx.fillStyle = `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`;
+        lensCtx.fillRect(0, 0, 24, 24);
+      }
+
+      // ============================================================
+      // WAVEFORM CANVAS RENDERING
+      // ============================================================
+      function resizeWaveCanvas() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const rect = els.waveCanvas.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return;
+        const w = Math.round(rect.width * dpr);
+        const h = Math.round(rect.height * dpr);
+        if (els.waveCanvas.width !== w || els.waveCanvas.height !== h) {
+          els.waveCanvas.width = w;
+          els.waveCanvas.height = h;
+        }
+      }
+
+      function drawWaveform(filteredArray) {
+        resizeWaveCanvas();
+        const w = els.waveCanvas.width;
+        const h = els.waveCanvas.height;
+        const ctx = waveCtx;
+        ctx.clearRect(0, 0, w, h);
+
+        // Subtle baseline reference
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+        ctx.lineWidth = Math.max(1, w / 380);
+        ctx.beginPath();
+        ctx.moveTo(0, h / 2);
+        ctx.lineTo(w, h / 2);
+        ctx.stroke();
+
+        if (!filteredArray || filteredArray.length < 15) return;
+
+        // Show last ~4.5 seconds (225 samples at 50 Hz)
+        const visibleCount = Math.min(filteredArray.length - 4, 225);
+        if (visibleCount < 10) return;
+        const startIdx = filteredArray.length - 4 - visibleCount;
+
+        let min = Infinity;
+        let max = -Infinity;
+        for (let i = startIdx; i < startIdx + visibleCount; i++) {
+          const v = filteredArray[i];
+          if (v < min) min = v;
+          if (v > max) max = v;
+        }
+        const span = Math.max(max - min, 0.4);
+        const padY = h * 0.16;
+        const mid = (max + min) / 2;
+        const scaleY = (h - padY * 2) / span;
+
+        const isGood = state.currentQuality >= 60 && state.fingerOn;
+        const strokeColor = isGood ? '#2FD18B' : state.fingerOn ? '#FF6B79' : '#556072';
+
+        // Soft vertical fill under wave
+        const grad = ctx.createLinearGradient(0, 0, 0, h);
+        grad.addColorStop(0, isGood ? 'rgba(47, 209, 139, 0.22)' : 'rgba(242, 68, 85, 0.22)');
+        grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+        ctx.beginPath();
+        for (let i = 0; i < visibleCount; i++) {
+          const x = (i / (visibleCount - 1)) * w;
+          const y = h / 2 - (filteredArray[startIdx + i] - mid) * scaleY;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = Math.max(2, (window.devicePixelRatio || 1) * 1.8);
+        ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        // Fill underneath
+        ctx.lineTo(w, h);
+        ctx.lineTo(0, h);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+      }
+
+      // ============================================================
+      // FRAME PROCESSING LOOP
+      // ============================================================
+      function resetMeasurementBuffers() {
+        state.rawSamples = [];
+        state.bpmHistory = [];
+        state.finalSamples = [];
+        state.currentBpm = null;
+        state.currentQuality = 0;
+        state.validAccumMs = 0;
+        state.lastBeatTs = 0;
+        state.lastPeakVal = 0;
+        state.clipFrames = 0;
+      }
+
+      function processRgbSample(t, r, g, b, forceFinger = false) {
+        paintLensColor(r, g, b);
+
+        // Finger detection with hysteresis so minor shakes don't flicker
+        const looksLikeFinger = forceFinger || (
+          r > 55 &&
+          r > g * 1.32 &&
+          r > b * 1.32
+        );
+
+        if (looksLikeFinger) {
+          state.fingerOnFrames++;
+          state.fingerOffFrames = 0;
+          if (!state.fingerOn && state.fingerOnFrames >= 3) {
+            state.fingerOn = true;
+            els.lensPreview.classList.add('finger');
+            resetMeasurementBuffers();
+            state.lastFrameTs = t;
+          }
+        } else {
+          state.fingerOffFrames++;
+          state.fingerOnFrames = 0;
+          if (state.fingerOn && state.fingerOffFrames >= 8) {
+            state.fingerOn = false;
+            els.lensPreview.classList.remove('finger');
+            els.ringWrap.classList.remove('good', 'calibrating');
+            els.bpmValue.textContent = '--';
+            els.signalLabel.textContent = 'Sin dedo';
+            updateQualityUI(0);
+            setProgress(0);
+            setStatus('Cubrí suavemente la cámara y el flash con la yema del dedo.', 'warn');
+            drawWaveform([]);
+            return;
+          }
+        }
+
+        if (!state.fingerOn) {
+          els.signalLabel.textContent = 'Apoyá el dedo';
+          els.timerLabel.textContent = `${state.durationSec} s`;
+          setStatus('Cubrí suavemente la cámara y el flash con la yema del dedo.');
+          return;
+        }
+
+        const dt = state.lastFrameTs ? Math.min(200, Math.max(0, t - state.lastFrameTs)) : 33;
+        state.lastFrameTs = t;
+
+        // Smart channel fallback if flash severely clips the red channel
+        if (!forceFinger && r >= 251 && g > 8 && g < 245) {
+          state.clipFrames++;
+          if (state.clipFrames > 10 && state.activeChannel !== 'g') {
+            state.activeChannel = 'g';
+            state.rawSamples = [];
+          }
+        } else if (r < 244) {
+          state.clipFrames = 0;
+        }
+
+        const channelVal = state.activeChannel === 'g' ? g : r;
+        // Invert so systolic light absorption drop appears as an upward pulse peak
+        state.rawSamples.push({ t, v: -channelVal });
+
+        // Prune buffer
+        const cutoff = t - WINDOW_MS;
+        while (state.rawSamples.length && state.rawSamples[0].t < cutoff) {
+          state.rawSamples.shift();
+        }
+
+        state.validAccumMs += dt;
+        const targetMs = state.durationSec * 1000;
+        const remainingSec = Math.max(0, Math.ceil((targetMs - state.validAccumMs) / 1000));
+        els.timerLabel.textContent = `${remainingSec} s`;
+        setProgress(state.validAccumMs / targetMs);
+
+        // Update mode/channel badge
+        els.modeTag.hidden = false;
+        els.modeTag.textContent = state.mode === 'demo' ? 'DEMO' : state.activeChannel.toUpperCase();
+
+        // Run DSP
+        const est = estimateBpmFromSamples(state.rawSamples);
+        drawWaveform(est.filtered);
+
+        // Real-time beat flash trigger from latest filtered slope
+        if (est.filtered.length > 20) {
+          const endIdx = est.filtered.length - 5;
+          const vNow = est.filtered[endIdx];
+          const vPrev = est.filtered[endIdx - 2];
+          let recentMax = 0.01;
+          const lookback = Math.max(0, endIdx - 100);
+          for (let i = lookback; i <= endIdx; i++) {
+            const av = Math.abs(est.filtered[i]);
+            if (av > recentMax) recentMax = av;
+          }
+          const thresh = recentMax * 0.45;
+          const sinceLast = t - state.lastBeatTs;
+          const minRefractory = state.currentBpm ? Math.max(300, (60000 / state.currentBpm) * 0.58) : 330;
+          if (vNow > thresh && vNow >= vPrev && sinceLast > minRefractory && est.quality >= 25) {
+            state.lastBeatTs = t;
+            triggerBeatPulse();
+          }
+        }
+
+        // Update BPM & quality readout
+        state.currentQuality = est.quality;
+        updateQualityUI(est.quality);
+
+        if (state.validAccumMs < MIN_SIGNAL_MS || !est.bpm) {
+          els.ringWrap.classList.remove('good');
+          els.ringWrap.classList.add('calibrating');
+          els.signalLabel.textContent = 'Calibrando…';
+          setStatus('Quedate quieto… estoy tomando ritmo.', 'warn');
+          return;
+        }
+
+        // Smooth with rolling median so the displayed number is steady
+        if (est.quality >= 32) {
+          state.bpmHistory.push(est.bpm);
+          if (state.bpmHistory.length > 9) state.bpmHistory.shift();
+          const med = median(state.bpmHistory);
+          if (med) {
+            state.currentBpm = Math.round(med);
+            els.bpmValue.textContent = String(state.currentBpm);
+            if (est.quality >= 42) {
+              state.finalSamples.push({ bpm: est.bpm, quality: est.quality });
+            }
+          }
+        }
+
+        if (est.quality >= 60) {
+          els.ringWrap.classList.add('good');
+          els.ringWrap.classList.remove('calibrating');
+          els.signalLabel.textContent = 'Buena señal';
+          setStatus('Excelente señal — mantené el dedo quieto.', 'ok');
+        } else {
+          els.ringWrap.classList.remove('good');
+          els.ringWrap.classList.add('calibrating');
+          els.signalLabel.textContent = 'Señal moderada';
+          setStatus('Relajá la presión del dedo para mejorar la señal.', 'warn');
+        }
+
+        // Finish cleanly when timer reaches 100%
+        if (state.validAccumMs >= targetMs) {
+          finishMeasurement();
+        }
+      }
+
+      // ============================================================
+      // CAMERA & TORCH MANAGEMENT
+      // ============================================================
+      function sampleVideoFrame() {
+        const video = els.video;
+        if (!video.videoWidth || !video.videoHeight) return null;
+
+        const sw = video.videoWidth;
+        const sh = video.videoHeight;
+        // Crop central 45% to minimize light leaks from edges
+        const cw = Math.max(10, Math.floor(sw * 0.45));
+        const ch = Math.max(10, Math.floor(sh * 0.45));
+        const cx = Math.floor((sw - cw) / 2);
+        const cy = Math.floor((sh - ch) / 2);
+
+        sampleCtx.drawImage(video, cx, cy, cw, ch, 0, 0, 40, 40);
+        const data = sampleCtx.getImageData(0, 0, 40, 40).data;
+
+        let sumR = 0, sumG = 0, sumB = 0;
+        const pixels = 40 * 40;
+        for (let i = 0; i < data.length; i += 4) {
+          sumR += data[i];
+          sumG += data[i + 1];
+          sumB += data[i + 2];
+        }
+        return { r: sumR / pixels, g: sumG / pixels, b: sumB / pixels };
+      }
+
+      function scheduleNextCameraFrame() {
+        if (!state.running || state.mode !== 'camera') return;
+        const onFrame = (now) => {
+          if (!state.running || state.mode !== 'camera') return;
+          const rgb = sampleVideoFrame();
+          if (rgb) {
+            processRgbSample(now || performance.now(), rgb.r, rgb.g, rgb.b, false);
+          }
+          scheduleNextCameraFrame();
+        };
+
+        if ('requestVideoFrameCallback' in els.video) {
+          state.vfcId = els.video.requestVideoFrameCallback((now) => onFrame(now));
+        } else {
+          state.rafId = requestAnimationFrame(onFrame);
+        }
+      }
+
+      async function tryEnableWakeLock() {
+        try {
+          if ('wakeLock' in navigator) {
+            state.wakeLock = await navigator.wakeLock.request('screen');
+          }
+        } catch (_) {
+          // Non-critical
+        }
+      }
+
+      async function startCamera() {
+        if (state.running) {
+          stopMeasurement();
+          return;
+        }
+
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          setStatus(
+            'Este navegador no permite abrir la cámara acá. Abrí la app por HTTPS (por ejemplo en Netlify) o probá el modo demo.',
+            'error'
+          );
+          return;
+        }
+
+        hideResultCard();
+        els.torchNotice.hidden = true;
+        setStatus('Aceptá el permiso de cámara para empezar…');
+
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: {
+              facingMode: { ideal: 'environment' },
+              width: { ideal: 160 },
+              height: { ideal: 120 },
+              frameRate: { ideal: 30, min: 20 },
+            },
+          });
+
+          state.stream = stream;
+          const [track] = stream.getVideoTracks();
+          state.track = track;
+
+          els.video.srcObject = stream;
+          await els.video.play();
+
+          // Attempt to turn on the rear LED flash (torch)
+          let torchSupported = false;
+          try {
+            const caps = typeof track.getCapabilities === 'function' ? track.getCapabilities() : {};
+            if (caps && caps.torch) {
+              await track.applyConstraints({ advanced: [{ torch: true }] });
+              torchSupported = true;
+              state.torchActive = true;
+            }
+          } catch (_) {
+            torchSupported = false;
+          }
+
+          if (!torchSupported) {
+            els.torchNotice.hidden = false;
+          }
+
+          // Lock exposure gently if supported to stabilize PPG amplitude
+          try {
+            const caps = typeof track.getCapabilities === 'function' ? track.getCapabilities() : {};
+            if (caps && Array.isArray(caps.whiteBalanceMode) && caps.whiteBalanceMode.includes('manual')) {
+              await track.applyConstraints({ advanced: [{ whiteBalanceMode: 'manual' }] });
+            }
+          } catch (_) {
+            // Optional hint
+          }
+
+          beginSession('camera');
+          await tryEnableWakeLock();
+          scheduleNextCameraFrame();
+        } catch (err) {
+          stopMeasurement(true);
+          const msg = err && err.name === 'NotAllowedError'
+            ? 'Permiso de cámara denegado. Habilitalo desde la configuración del navegador y volvé a intentar.'
+            : 'No pude acceder a la cámara trasera. Revisá que la página esté en HTTPS y que otra app no la esté usando.';
+          setStatus(msg, 'error');
+        }
+      }
+
+      function startDemo() {
+        if (state.running) {
+          stopMeasurement();
+        }
+        hideResultCard();
+        els.torchNotice.hidden = true;
+        // Vary resting pulse subtly per demo run for realism
+        state.demoBaseBpm = 68 + Math.round(Math.random() * 14);
+        beginSession('demo');
+        state.demoStartTime = performance.now();
+
+        state.demoTimerId = setInterval(() => {
+          if (!state.running || state.mode !== 'demo') return;
+          const now = performance.now();
+          const elapsedSec = (now - state.demoStartTime) / 1000;
+          const r = generateDemoRedValue(elapsedSec);
+          processRgbSample(now, r, 14, 10, true);
+        }, 33);
+      }
+
+      function beginSession(mode) {
+        state.running = true;
+        state.mode = mode;
+        state.activeChannel = 'r';
+        state.fingerOn = false;
+        state.fingerOnFrames = 0;
+        state.fingerOffFrames = 0;
+        resetMeasurementBuffers();
+
+        els.ringWrap.classList.add('active');
+        els.ringWrap.classList.remove('good', 'calibrating', 'beat');
+        els.waveIdleHint.classList.add('hidden');
+        els.bpmValue.textContent = '--';
+        els.timerLabel.textContent = `${state.durationSec} s`;
+        setProgress(0);
+        updateQualityUI(0);
+        els.startBtn.classList.add('stop');
+        els.startBtn.innerHTML = '<span>Detener</span>';
+        els.demoBtn.hidden = true;
+
+        if (mode === 'demo') {
+          setStatus('Modo demo activo — simulando señal óptica de un dedo en la cámara.', 'warn');
+        } else {
+          setStatus('Cubrí suavemente la cámara y el flash con la yema del dedo.');
+        }
+      }
+
+      function stopMeasurement(keepStatus = false) {
+        state.running = false;
+
+        if (state.rafId) {
+          cancelAnimationFrame(state.rafId);
+          state.rafId = null;
+        }
+        if (state.vfcId && 'cancelVideoFrameCallback' in els.video) {
+          try { els.video.cancelVideoFrameCallback(state.vfcId); } catch (_) {}
+          state.vfcId = null;
+        }
+        if (state.demoTimerId) {
+          clearInterval(state.demoTimerId);
+          state.demoTimerId = null;
+        }
+
+        if (state.track && state.torchActive) {
+          try {
+            state.track.applyConstraints({ advanced: [{ torch: false }] }).catch(() => {});
+          } catch (_) {}
+          state.torchActive = false;
+        }
+        if (state.stream) {
+          state.stream.getTracks().forEach((t) => t.stop());
+          state.stream = null;
+          state.track = null;
+        }
+        els.video.srcObject = null;
+
+        if (state.wakeLock) {
+          try { state.wakeLock.release().catch(() => {}); } catch (_) {}
+          state.wakeLock = null;
+        }
+
+        els.ringWrap.classList.remove('active', 'good', 'calibrating', 'beat');
+        els.lensPreview.classList.remove('finger');
+        paintLensColor(27, 32, 41);
+        els.startBtn.classList.remove('stop');
+        els.startBtn.innerHTML = '<span>Medir pulso</span>';
+        els.demoBtn.hidden = false;
+        els.modeTag.hidden = true;
+        els.waveIdleHint.classList.remove('hidden');
+        els.signalLabel.textContent = 'En espera';
+        els.timerLabel.textContent = `${state.durationSec} s`;
+
+        if (!keepStatus) {
+          setStatus('Tocá <strong>Medir pulso</strong> y apoyá suavemente la yema del dedo sobre la cámara trasera y el flash.');
+        }
+        state.mode = null;
+      }
+
+      function finishMeasurement() {
+        const modeUsed = state.mode;
+        const bpms = state.finalSamples.map((s) => s.bpm);
+        const avgQ = state.finalSamples.length
+          ? Math.round(state.finalSamples.reduce((a, s) => a + s.quality, 0) / state.finalSamples.length)
+          : state.currentQuality;
+        const finalBpm = bpms.length ? Math.round(median(bpms)) : state.currentBpm;
+
+        stopMeasurement(true);
+
+        if (navigator.vibrate) {
+          try { navigator.vibrate(45); } catch (_) {}
+        }
+
+        if (!finalBpm) {
+          setStatus('No logré una señal clara. Probá apoyar la yema con menos presión y sin mover la mano.', 'warn');
+          return;
+        }
+
+        setProgress(1);
+        els.bpmValue.textContent = String(finalBpm);
+        setStatus('¡Medición lista! Podés guardarla abajo o volver a medir.', 'ok');
+
+        const qText = qualityLabelText(avgQ);
+        state.pendingResult = {
+          bpm: finalBpm,
+          quality: qText,
+          qualityScore: avgQ,
+          mode: modeUsed === 'demo' ? 'Demo' : 'Cámara',
+          timestamp: new Date().toLocaleString('es-AR'),
+          iso: new Date().toISOString(),
+        };
+
+        els.resultBpm.textContent = String(finalBpm);
+        els.resultQuality.textContent = `· Calidad ${qText.toLowerCase()} (${avgQ}%)`;
+        els.resultNote.textContent = modeUsed === 'demo'
+          ? 'Lectura generada en modo demo (no real)'
+          : `Estimada en ${state.durationSec} s con cámara trasera`;
+        els.saveResultBtn.disabled = false;
+        els.saveResultBtn.textContent = 'Guardar lectura';
+        els.syncStatusMsg.hidden = true;
+        els.resultCard.hidden = false;
+      }
+
+      function hideResultCard() {
+        els.resultCard.hidden = true;
+        state.pendingResult = null;
+      }
+
+      // ============================================================
+      // HISTORY & GOOGLE APPS SCRIPT SYNC
+      // ============================================================
+      function loadHistory() {
+        try {
+          const raw = localStorage.getItem(STORAGE_HISTORY_KEY);
+          return raw ? JSON.parse(raw) : [];
+        } catch (_) {
+          return [];
+        }
+      }
+
+      function saveHistory(items) {
+        try {
+          localStorage.setItem(STORAGE_HISTORY_KEY, JSON.stringify(items.slice(0, 100)));
+        } catch (_) {}
+        updateHistoryBadge(items.length);
+      }
+
+      function updateHistoryBadge(count) {
+        if (count > 0) {
+          els.historyBadge.textContent = String(count);
+          els.historyBadge.hidden = false;
+        } else {
+          els.historyBadge.hidden = true;
+        }
+      }
+
+      function renderHistory() {
+        const items = loadHistory();
+        if (!items.length) {
+          els.historyList.innerHTML = '<div class="history-empty">Todavía no guardaste ninguna lectura.</div>';
+          return;
+        }
+
+        els.historyList.innerHTML = items.map((item) => {
+          const tag = escapeHtml(item.tag || 'Reposo');
+          const ts = escapeHtml(item.timestamp || '');
+          const q = escapeHtml(item.quality || '');
+          const modeNote = item.mode === 'Demo' ? ' · Demo' : '';
+          const sheetMark = item.synced ? ' · Sheet ✓' : '';
+          return `
+            <div class="history-item">
+              <div class="history-bpm">${Number(item.bpm)}<small>LPM</small></div>
+              <div class="history-meta">
+                <div><strong>${tag}</strong><span class="history-badge">${q}</span></div>
+                <div>${ts}${modeNote}${sheetMark}</div>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      function escapeHtml(str) {
+        return String(str).replace(/[&<>"']/g, (c) => ({
+          '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+        }[c]));
+      }
+
+      function getGasUrl() {
+        try {
+          return (localStorage.getItem(STORAGE_GAS_URL_KEY) || '').trim();
+        } catch (_) {
+          return '';
+        }
+      }
+
+      async function sendToGoogleSheet(entry) {
+        const url = getGasUrl();
+        if (!url) return { attempted: false, ok: false };
+        try {
+          // Using text/plain + no-cors prevents CORS preflight failure with Apps Script Web Apps
+          await fetch(url, {
+            method: 'POST',
+            mode: 'no-cors',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify(entry),
+          });
+          return { attempted: true, ok: true };
+        } catch (_) {
+          return { attempted: true, ok: false };
+        }
+      }
+
+      async function handleSaveResult() {
+        if (!state.pendingResult) return;
+        const entry = {
+          ...state.pendingResult,
+          tag: state.selectedTag,
+          synced: false,
+        };
+
+        els.saveResultBtn.disabled = true;
+        els.saveResultBtn.textContent = 'Guardando…';
+
+        const gasResult = await sendToGoogleSheet(entry);
+        if (gasResult.attempted && gasResult.ok) {
+          entry.synced = true;
+          els.syncStatusMsg.textContent = 'Guardada localmente y enviada a tu Google Sheet.';
+          els.syncStatusMsg.hidden = false;
+        } else if (gasResult.attempted && !gasResult.ok) {
+          els.syncStatusMsg.textContent = 'Guardada localmente. No pude conectar con la URL de Google Sheets.';
+          els.syncStatusMsg.hidden = false;
+        } else {
+          els.syncStatusMsg.textContent = 'Guardada en este navegador.';
+          els.syncStatusMsg.hidden = false;
+        }
+
+        const list = loadHistory();
+        list.unshift(entry);
+        saveHistory(list);
+        els.saveResultBtn.textContent = '¡Guardada!';
+      }
+
+      function exportHistoryCsv() {
+        const items = loadHistory();
+        if (!items.length) return;
+        const header = 'Fecha,LPM,Calidad,Momento,Modo\n';
+        const rows = items.map((it) =>
+          [it.timestamp, it.bpm, it.quality, it.tag, it.mode]
+            .map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`)
+            .join(',')
+        ).join('\n');
+
+        const blob = new Blob([header + rows], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `pulso-historial-${new Date().toISOString().slice(0, 10)}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      }
+
+      // ============================================================
+      // EVENT LISTENERS
+      // ============================================================
+      els.startBtn.addEventListener('click', startCamera);
+      els.demoBtn.addEventListener('click', startDemo);
+      els.saveResultBtn.addEventListener('click', handleSaveResult);
+      els.dismissResultBtn.addEventListener('click', () => {
+        hideResultCard();
+        setProgress(0);
+        els.bpmValue.textContent = '--';
+        setStatus('Tocá <strong>Medir pulso</strong> y apoyá suavemente la yema del dedo sobre la cámara trasera y el flash.');
+      });
+
+      document.querySelectorAll('.seg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (state.running) return;
+          document.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          state.durationSec = Number(btn.dataset.duration) || 15;
+          els.timerLabel.textContent = `${state.durationSec} s`;
+        });
+      });
+
+      document.querySelectorAll('.tag-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          document.querySelectorAll('.tag-chip').forEach((c) => c.classList.remove('selected'));
+          chip.classList.add('selected');
+          state.selectedTag = chip.dataset.tag;
+        });
+      });
+
+      // History modal
+      els.openHistoryBtn.addEventListener('click', () => {
+        renderHistory();
+        els.historyModal.hidden = false;
+      });
+      els.closeHistoryBtn.addEventListener('click', () => { els.historyModal.hidden = true; });
+      els.historyModal.addEventListener('click', (e) => {
+        if (e.target === els.historyModal) els.historyModal.hidden = true;
+      });
+      els.exportCsvBtn.addEventListener('click', exportHistoryCsv);
+      els.clearHistoryBtn.addEventListener('click', () => {
+        if (confirm('¿Borrar todas las lecturas guardadas?')) {
+          saveHistory([]);
+          renderHistory();
+        }
+      });
+
+      // Settings (Google Apps Script) modal
+      els.openSettingsBtn.addEventListener('click', () => {
+        els.gasUrlInput.value = getGasUrl();
+        els.gasFeedback.hidden = true;
+        els.settingsModal.hidden = false;
+      });
+      els.closeSettingsBtn.addEventListener('click', () => { els.settingsModal.hidden = true; });
+      els.settingsModal.addEventListener('click', (e) => {
+        if (e.target === els.settingsModal) els.settingsModal.hidden = true;
+      });
+      els.saveGasBtn.addEventListener('click', () => {
+        const val = els.gasUrlInput.value.trim();
+        try {
+          if (val) localStorage.setItem(STORAGE_GAS_URL_KEY, val);
+          else localStorage.removeItem(STORAGE_GAS_URL_KEY);
+        } catch (_) {}
+        els.gasFeedback.textContent = val
+          ? 'URL guardada. Cada lectura que guardes se va a enviar a tu planilla.'
+          : 'URL eliminada. Las lecturas se guardarán solo en el navegador.';
+        els.gasFeedback.hidden = false;
+      });
+      els.testGasBtn.addEventListener('click', async () => {
+        const url = els.gasUrlInput.value.trim();
+        if (!url) {
+          els.gasFeedback.textContent = 'Pegá primero la URL de tu Web App de Apps Script.';
+          els.gasFeedback.hidden = false;
+          return;
+        }
+        try { localStorage.setItem(STORAGE_GAS_URL_KEY, url); } catch (_) {}
+        els.gasFeedback.textContent = 'Enviando fila de prueba…';
+        els.gasFeedback.hidden = false;
+        const res = await sendToGoogleSheet({
+          timestamp: new Date().toLocaleString('es-AR'),
+          bpm: 72,
+          quality: 'Prueba',
+          tag: 'Test conexión',
+          mode: 'Test',
+        });
+        els.gasFeedback.textContent = res.ok
+          ? '¡Envío realizado! Revisá tu Google Sheet en unos segundos.'
+          : 'Hubo un error de red al enviar. Verificá que la URL termine en /exec.';
+      });
+      els.copyGasCodeBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(els.gasCodeBox.textContent);
+          els.copyGasCodeBtn.textContent = '¡Copiado!';
+          setTimeout(() => { els.copyGasCodeBtn.textContent = 'Copiar'; }, 1600);
+        } catch (_) {
+          els.copyGasCodeBtn.textContent = 'Elegí y copiá';
+        }
+      });
+
+      // Safely turn off camera/flash if user switches apps or locks screen
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden && state.running) {
+          stopMeasurement(false);
+        }
+      });
+
+      window.addEventListener('resize', () => {
+        if (!state.running) drawWaveform([]);
+      });
+
+      // Init
+      updateHistoryBadge(loadHistory().length);
+      drawWaveform([]);
+    })();
+  </script>
+</body>
+</html>
